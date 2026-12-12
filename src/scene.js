@@ -191,6 +191,10 @@ export class Room {
       x0: Math.min(q(xs, 0.01), -0.5) - 0.1, x1: Math.max(q(xs, 0.99), 0.5) + 0.1,
       z0: near ? Math.max(0.2, near[2] * 0.7) : 0.5, z1: Math.max(q(zs, 0.995), (near ? near[2] : 1) + 1) + 0.05,
     };
+    for (const it of this.items) if (it.mode === 'floor' && it.home && !it.parentId && it.dims) {
+      b.x0 = Math.min(b.x0, it.home[0] - it.dims.w / 2); b.x1 = Math.max(b.x1, it.home[0] + it.dims.w / 2);
+      b.z0 = Math.min(b.z0, it.home[2]); b.z1 = Math.max(b.z1, it.home[2] + it.dims.d);
+    }
     this.bounds = b;
   }
 
@@ -263,6 +267,8 @@ export class Room {
     for (const it of this.items) {
       if (it.hidden || it.mode !== 'floor') continue;
       const dragging = this.drag && this.drag.item === it;
+      // things nobody has touched stay exactly where the photo shows them
+      if (!dragging && !this.isMoved(it) && !it.vy && !(it.vel[0] || it.vel[1]) && !it.lift) continue;
       const before = [it.pos[0], it.pos[1], it.y];
       if (dragging) {
         const t = this.drag.target;

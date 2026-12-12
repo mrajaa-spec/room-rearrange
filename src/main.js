@@ -26,6 +26,7 @@ function getWorker() {
     if (m.type === 'status') busy(m.text);
     if (m.type === 'progress') onProgress(m);
     if (m.type === 'warn') toast(m.text);
+    if (m.type === 'debug') console.info('[vision]', JSON.stringify(m));
   };
   return worker;
 }
