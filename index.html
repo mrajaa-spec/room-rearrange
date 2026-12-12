@@ -18,13 +18,19 @@
       <p>Photograph a room, let AI find the furniture, then drag things around to try a new layout, at real size.</p>
     </header>
     <div class="actions">
-      <button id="btn-camera" class="primary big">📷 Take a photo</button>
+      <button id="btn-video" class="primary big">🎥 3D scan a room (video)</button>
+      <label class="button big">📦 Open a 3D scan file (.ply / .spz / .zip)<input id="scan-input" type="file" accept=".ply,.spz,.splat,.ksplat,.sog,.zip,application/zip,application/octet-stream" hidden /></label>
+      <button id="btn-demo3d" class="ghost">Try the 3D demo room</button>
+      <div class="or">or quick 2D from photos</div>
+      <button id="btn-camera" class="big">📷 Take photos</button>
       <label class="button big">🖼️ Upload photos<input id="file-input" type="file" accept="image/*" multiple hidden /></label>
       <button id="btn-demo" class="ghost">Try the demo room</button>
     </div>
     <div class="tips">
       <b>For accurate sizes:</b> stand in a corner, hold the phone upright at chest height, and get as much floor in the shot as you can.
     </div>
+    <h2 id="jobs-title" hidden>3D scans in progress</h2>
+    <ul id="jobs" class="jobs"></ul>
     <h2 id="rooms-title" hidden>Your rooms</h2>
     <ul id="rooms" class="rooms"></ul>
     <details class="settings">
@@ -37,6 +43,12 @@
       </label>
       <label>Phone height when taking photos (cm)
         <input id="set-height" type="number" min="50" max="220" step="1" value="135" />
+      </label>
+      <label>KIRI Engine API key (for 3D video scans; stored only on this device)
+        <input id="set-kiri" type="password" autocomplete="off" placeholder="paste key" />
+      </label>
+      <label>KIRI proxy URL (optional, if your browser blocks direct calls)
+        <input id="set-proxy" type="url" placeholder="https://….workers.dev" />
       </label>
       <p class="muted" id="device-info"></p>
     </details>
@@ -53,6 +65,48 @@
       <button id="cap-shoot" class="shutter" aria-label="Capture"></button>
       <button id="cap-done" class="primary" hidden>Done (0)</button><span id="cap-spacer" class="spacer"></span>
     </div>
+  </section>
+
+  <!-- Video scan -->
+  <section id="record" class="screen">
+    <video id="rec-video" playsinline muted autoplay></video>
+    <div class="capture-hud" id="rec-hud">Ready</div>
+    <div class="capture-guide" id="rec-guide"></div>
+    <div class="capture-bar">
+      <button id="rec-cancel" class="ghost">Cancel</button>
+      <button id="rec-shoot" class="shutter rec" aria-label="Record"></button>
+      <span class="spacer"></span>
+    </div>
+  </section>
+
+  <!-- 3D editor -->
+  <section id="editor3d" class="screen">
+    <header class="topbar">
+      <button id="e3-back" class="icon" aria-label="Back">‹</button>
+      <input id="e3-name" class="room-name" />
+      <button id="e3-undo" class="icon" aria-label="Undo">↶</button>
+      <button id="e3-export" class="icon" aria-label="Save image">⤓</button>
+    </header>
+    <div id="stage3d" class="stage">
+      <div id="hint3d" class="hint"></div>
+      <div id="tag3d" class="tag3d" hidden></div>
+      <div class="views"><button data-view="corner">Corner</button><button data-view="top">Top</button><button data-view="eye">Eye level</button></div>
+    </div>
+    <div id="item3d" class="item-panel" hidden>
+      <div class="item-title"><b id="i3-name" class="cap"></b><span id="i3-dims" class="muted"></span></div>
+      <div class="row">
+        <button id="i3-rl">⟲ 15°</button><button id="i3-rr">⟳ 15°</button><button id="i3-r90">90°</button>
+        <button id="i3-rename">✎ Name</button><button id="i3-ref">📐 Known size</button><button id="i3-hide">🗑 Remove</button>
+      </div>
+    </div>
+    <nav class="toolbar">
+      <button id="t3-add">＋<span>Add</span></button>
+      <button id="t3-measure">📏<span>Measure</span></button>
+      <button id="t3-grid">▦<span>Grid</span></button>
+      <button id="t3-scale">⚖<span>Scale</span></button>
+      <button id="t3-floor">⬓<span>Fix floor</span></button>
+      <button id="t3-reset">⟲<span>Reset</span></button>
+    </nav>
   </section>
 
   <!-- Editor -->

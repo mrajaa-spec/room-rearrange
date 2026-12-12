@@ -6,7 +6,8 @@ import { saveRoom, listRooms, loadRoom, deleteRoom } from './store.js';
 import { startCamera, stopCamera, grabFrame, requestOrientation, currentTilt } from './camera.js';
 import { makeDemo } from './demo.js';
 
-const $ = (id) => document.getElementById(id);
+import { $, show, busy, toast, sheet, closeSheet } from './ui.js';
+import './main3d.js';
 const MAX_SIDE = 1280;
 const settings = {
   mode: localStorage.getItem('rr.mode') || 'best',
@@ -41,23 +42,12 @@ function onProgress(m) {
   $('busy-sub').textContent = `Downloading AI models (first time only): ${(a / 1e6).toFixed(0)} / ${(b / 1e6).toFixed(0)} MB`;
 }
 
-// ------------------------------------------------------------------ UI helpers
-function show(screen) { for (const s of document.querySelectorAll('.screen')) s.classList.toggle('active', s.id === screen); }
-function busy(text) { if (text == null) { $('busy').hidden = true; return; } $('busy').hidden = false; $('busy-text').textContent = text; }
-let toastT;
-function toast(text, ms = 3200) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), ms); }
-function sheet(html, onMount) {
-  $('sheet-body').innerHTML = html; $('sheet').hidden = false;
-  onMount && onMount($('sheet-body'));
-}
-function closeSheet() { $('sheet').hidden = true; }
-$('sheet').addEventListener('pointerdown', (e) => { if (e.target === $('sheet')) closeSheet(); });
-
 // ------------------------------------------------------------------ home
 async function refreshRooms() {
   const rooms = await listRooms().catch(() => []);
-  $('rooms-title').hidden = !rooms.length;
-  const ul = $('rooms'); ul.innerHTML = '';
+  const ul = $('rooms');
+  ul.querySelectorAll('li:not(.scan3d)').forEach((n) => n.remove());
+  $('rooms-title').hidden = !rooms.length && !ul.querySelector('.scan3d');
   for (const r of rooms) {
     const li = document.createElement('li');
     const url = URL.createObjectURL(r.thumb);

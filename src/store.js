@@ -4,16 +4,20 @@ import { Room, makeCanvas, Camera } from './scene.js';
 const DB = 'room-rearrange', STORE = 'rooms';
 function open() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE, { keyPath: 'id' });
+    const r = indexedDB.open(DB, 2);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('scans')) db.createObjectStore('scans', { keyPath: 'id' });
+    };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
 }
-async function tx(mode, fn) {
+async function tx(mode, fn, store = STORE) {
   const db = await open();
   return new Promise((res, rej) => {
-    const t = db.transaction(STORE, mode);
-    const out = fn(t.objectStore(STORE));
+    const t = db.transaction(store, mode);
+    const out = fn(t.objectStore(store));
     t.oncomplete = () => res(out && 'result' in out ? out.result : undefined);
     t.onerror = () => rej(t.error);
   });
@@ -71,3 +75,12 @@ export async function loadRoom(id) {
 }
 
 export async function deleteRoom(id) { await tx('readwrite', (s) => s.delete(id)); }
+
+// ---- 3D scans: the splat file plus the user's layout
+export async function saveScan(rec) { await tx('readwrite', (s) => s.put({ ...rec, updated: Date.now() }), 'scans'); }
+export async function loadScan(id) { return tx('readonly', (s) => s.get(id), 'scans'); }
+export async function deleteScan(id) { await tx('readwrite', (s) => s.delete(id), 'scans'); }
+export async function listScans() {
+  const all = await tx('readonly', (s) => s.getAll(), 'scans');
+  return (all || []).map((r) => ({ id: r.id, name: r.name, updated: r.updated, thumb: r.thumb, is3d: true })).sort((a, b) => b.updated - a.updated);
+}

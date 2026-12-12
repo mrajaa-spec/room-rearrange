@@ -76,3 +76,17 @@ button.ghost { background: transparent; }
 .capture-guide b { color: var(--accent); }
 .flash { animation: flash 0.25s; }
 @keyframes flash { from { background: #fff; } }
+.or { text-align: center; color: var(--muted); font-size: 13px; margin-top: 4px; }
+.jobs { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.jobs li { background: var(--panel); border-radius: 12px; padding: 10px 12px; display: flex; gap: 8px; align-items: center; justify-content: space-between; font-size: 14px; }
+.jobs li button { padding: 6px 10px; font-size: 14px; }
+#record { position: fixed; inset: 0; background: #000; }
+#rec-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.shutter.rec { background: #ef4444; }
+.shutter.rec.on { border-radius: 18px; transform: scale(0.8); }
+#editor3d { position: fixed; inset: 0; }
+#stage3d canvas { display: block; position: absolute; inset: 0; }
+.tag3d { position: absolute; transform: translate(-50%, -100%); background: rgba(15,23,42,0.88); padding: 4px 10px; border-radius: 99px; font-size: 13px; pointer-events: none; white-space: nowrap; z-index: 2; }
+.views { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 4px; z-index: 2; }
+.views button { padding: 6px 10px; font-size: 13px; background: rgba(15,23,42,0.85); }
+#stage3d .hint { z-index: 2; }
