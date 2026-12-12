@@ -1,6 +1,6 @@
 import exifr from 'exifr';
 import { Camera, focalPxFrom35mm, fitFloorPlane, pitchRollFromUp } from './geometry.js';
-import { buildRoom, fmtLen } from './scene.js';
+import { buildRoom, fmtLen, holeMask, makeCanvas } from './scene.js';
 import { ADD_PRESETS } from './labels.js';
 import { saveRoom, listRooms, loadRoom, deleteRoom } from './store.js';
 import { startCamera, stopCamera, grabFrame, requestOrientation, currentTilt } from './camera.js';
@@ -202,8 +202,23 @@ async function analyzeToRoom(canvas, { focal, tilt, name }) {
   room.lastKey = key;
   room.calibSource = camera.source;
   await saveRoom(room).catch((e) => console.warn('save failed', e));
+  if (settings.mode === 'best' && room.items.length) await refineBackground(room);
   if (!room.items.length) toast('No movable items found. Use "Select missed" to tap on them.', 6000);
   return room;
+}
+
+/** Replace the quick fill with LaMa inpainting (best mode). Keeps the quick fill if it fails. */
+async function refineBackground(room) {
+  try {
+    busy('Repainting the floor and walls behind furniture…');
+    const image = room.image.getContext('2d').getImageData(0, 0, room.w, room.h);
+    const hole = holeMask(room.w, room.h, room.items);
+    const res = await rpc('inpaint', { image: { data: image.data, width: room.w, height: room.h }, hole });
+    const bg = makeCanvas(room.w, room.h);
+    bg.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(res.data), res.width, res.height), 0, 0);
+    room.background = bg;
+    await saveRoom(room).catch(() => {});
+  } catch (e) { console.warn('[lama] skipped', e); }
 }
 
 function chooseCamera({ w, h, focal, tilt, plane }) {

@@ -1,5 +1,6 @@
 // Runs all vision models off the main thread.
-import { env, pipeline, SamModel, AutoProcessor, RawImage } from '@huggingface/transformers';
+import { env, pipeline, SamModel, AutoProcessor, RawImage, Tensor } from '@huggingface/transformers';
+import * as ort from 'onnxruntime-web/webgpu';
 import { DETECT_PROMPTS, ADE_MOVABLE, ADE_FLOOR, ADE_WALL, normalizeLabel } from './labels.js';
 
 env.allowLocalModels = false;
@@ -159,7 +160,6 @@ async function samSegment(points, labels, box) {
   const { processor, model } = await getSam();
   const { inputs, emb, w, h } = samState;
   const input_points = await processor.reshape_input_points([[points]], inputs.original_sizes, inputs.reshaped_input_sizes);
-  const { Tensor } = await import('@huggingface/transformers');
   const input_labels = new Tensor('int64', BigInt64Array.from(labels.map((l) => BigInt(l))), [1, 1, labels.length]);
   const out = await model({ ...emb, input_points, input_labels });
   const masks = await processor.post_process_masks(out.pred_masks, inputs.original_sizes, inputs.reshaped_input_sizes);
@@ -333,6 +333,98 @@ function floorPlaneFromDepth(depthT, floor, w, h, focal) {
   return { points: pts.length, samples: pts.length > 50 ? pts : null };
 }
 
+// ---------------------------------------------------------------- LaMa inpainting
+const LAMA_URL = 'https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx';
+async function fetchCached(url, name) {
+  const cacheStore = await caches.open('rr-models');
+  let resp = await cacheStore.match(url);
+  if (!resp) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`download failed ${r.status}`);
+    const total = Number(r.headers.get('content-length')) || 0;
+    const reader = r.body.getReader();
+    const chunks = []; let loaded = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); loaded += value.length;
+      if (total) post('progress', { model: name, file: 'model', loaded, total });
+    }
+    const blob = new Blob(chunks);
+    await cacheStore.put(url, new Response(blob)).catch(() => {});
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  return new Uint8Array(await resp.arrayBuffer());
+}
+async function getLama() {
+  if (cache.lama) return cache.lama;
+  cache.lama = (async () => {
+    const bytes = await fetchCached(LAMA_URL, 'lama');
+    const dev = await pickDevice();
+    if (dev === 'webgpu') {
+      try { return await ort.InferenceSession.create(bytes, { executionProviders: ['webgpu'] }); } catch (e) { console.warn('[lama] webgpu failed', e); }
+    }
+    return ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] });
+  })();
+  try { return await cache.lama; } catch (e) { delete cache.lama; throw e; }
+}
+
+/** Fill hole regions with LaMa, one 512×512 crop per region. */
+async function lamaInpaint({ image, hole }) {
+  const { width: w, height: h } = image;
+  const data = new Uint8ClampedArray(image.data);
+  const sess = await getLama();
+  const { comps } = components(hole, w, h, 30);
+  const S = 512;
+  // merge overlapping crop squares
+  let boxes = comps.map((c) => {
+    const [x0, y0, x1, y1] = c.box;
+    const side = Math.min(Math.max(w, h), Math.max(128, Math.round(Math.max(x1 - x0, y1 - y0) * 1.8)));
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    return [Math.round(cx - side / 2), Math.round(cy - side / 2), side];
+  });
+  post('status', { text: `Repainting ${boxes.length} spots…` });
+  const srcCanvas = new OffscreenCanvas(w, h);
+  for (const [bx, by, side] of boxes) {
+    const x = Math.max(0, Math.min(w - side, bx)), y = Math.max(0, Math.min(h - side, by));
+    const cw = Math.min(side, w), ch = Math.min(side, h);
+    srcCanvas.getContext('2d').putImageData(new ImageData(data, w, h), 0, 0);
+    const oc = new OffscreenCanvas(S, S), octx = oc.getContext('2d', { willReadFrequently: true });
+    octx.drawImage(srcCanvas, x, y, cw, ch, 0, 0, S, S);
+    const px = octx.getImageData(0, 0, S, S).data;
+    const img = new Float32Array(3 * S * S), msk = new Float32Array(S * S);
+    for (let i = 0; i < S * S; i++) {
+      img[i] = px[i * 4] / 255; img[S * S + i] = px[i * 4 + 1] / 255; img[2 * S * S + i] = px[i * 4 + 2] / 255;
+      const sx = x + Math.min(cw - 1, Math.floor(((i % S) * cw) / S)), sy = y + Math.min(ch - 1, Math.floor((((i / S) | 0) * ch) / S));
+      msk[i] = hole[sy * w + sx] ? 1 : 0;
+    }
+    // dilate mask a little in model space
+    const m2 = msk.slice();
+    for (let yy = 1; yy < S - 1; yy++) for (let xx = 1; xx < S - 1; xx++) { const i = yy * S + xx; if (msk[i - 1] || msk[i + 1] || msk[i - S] || msk[i + S]) m2[i] = 1; }
+    const names = sess.inputNames;
+    const feeds = { [names[0]]: new ort.Tensor('float32', img, [1, 3, S, S]), [names[1]]: new ort.Tensor('float32', m2, [1, 1, S, S]) };
+    const out = (await sess.run(feeds))[sess.outputNames[0]];
+    const o = out.data;
+    let mx = 0; for (let i = 0; i < 1000; i++) mx = Math.max(mx, o[i * 97 % o.length]);
+    const k = mx <= 1.5 ? 255 : 1;
+    const res = new ImageData(S, S);
+    for (let i = 0; i < S * S; i++) {
+      res.data[i * 4] = o[i] * k; res.data[i * 4 + 1] = o[S * S + i] * k; res.data[i * 4 + 2] = o[2 * S * S + i] * k; res.data[i * 4 + 3] = 255;
+    }
+    const rc = new OffscreenCanvas(S, S); rc.getContext('2d').putImageData(res, 0, 0);
+    const back = new OffscreenCanvas(cw, ch), bctx = back.getContext('2d', { willReadFrequently: true });
+    bctx.drawImage(rc, 0, 0, cw, ch);
+    const bd = bctx.getImageData(0, 0, cw, ch).data;
+    for (let yy = 0; yy < ch; yy++) for (let xx = 0; xx < cw; xx++) {
+      const gi = (y + yy) * w + x + xx;
+      if (!hole[gi]) continue;
+      const li = (yy * cw + xx) * 4;
+      data[gi * 4] = bd[li]; data[gi * 4 + 1] = bd[li + 1]; data[gi * 4 + 2] = bd[li + 2];
+    }
+  }
+  return { data, width: w, height: h };
+}
+
 // ---------------------------------------------------------------- messaging
 self.onmessage = async (e) => {
   const { id, cmd, args } = e.data;
@@ -347,7 +439,8 @@ self.onmessage = async (e) => {
       }
       const { mask, score } = await samSegment(points, labels);
       result = { mask: cropMask(mask, samState.w, samState.h), score };
-    } else if (cmd === 'device') result = await pickDevice();
+    } else if (cmd === 'inpaint') result = await lamaInpaint(args);
+    else if (cmd === 'device') result = await pickDevice();
     self.postMessage({ id, ok: true, result });
   } catch (err) {
     console.error(err);

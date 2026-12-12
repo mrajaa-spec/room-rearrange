@@ -52,17 +52,22 @@ export function makePhotoItem(src, w, h, m, label, extra = {}) {
   };
 }
 
-/** Background = the photo with every cut-out item removed and filled in. */
-export function makeBackground(imageCanvas, items) {
-  const w = imageCanvas.width, h = imageCanvas.height;
-  const src = imageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h);
+/** Pixels covered by any cut-out item. */
+export function holeMask(w, h, items) {
   const hole = new Uint8Array(w * h);
   for (const it of items) {
     if (it.kind !== 'photo') continue;
     const r = it.spriteBox, a = it._alpha || (it._alpha = it.sprite.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, r.w, r.h).data);
     for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (a[(y * r.w + x) * 4 + 3]) hole[(y + r.y) * w + x + r.x] = 1;
   }
-  inpaint(src, hole);
+  return hole;
+}
+
+/** Background = the photo with every cut-out item removed and filled in (fast local fill). */
+export function makeBackground(imageCanvas, items) {
+  const w = imageCanvas.width, h = imageCanvas.height;
+  const src = imageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h);
+  inpaint(src, holeMask(w, h, items));
   const bg = makeCanvas(w, h);
   bg.getContext('2d').putImageData(src, 0, 0);
   return bg;
