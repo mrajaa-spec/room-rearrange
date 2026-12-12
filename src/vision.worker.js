@@ -207,6 +207,7 @@ async function analyze({ image, mode, key, focal }) {
   const segs = await seg(raw);
   const floor = new Uint8Array(w * h), wall = new Uint8Array(w * h), furn = new Uint8Array(w * h);
   const adeItems = [];
+  post('debug', { scene: segs.map((s) => String(s.label).trim()) });
   for (const s of segs) {
     const label = String(s.label).trim().toLowerCase();
     const bin = toBinary(s.mask, w, h);
@@ -226,8 +227,13 @@ async function analyze({ image, mode, key, focal }) {
     post('status', { text: 'Finding furniture…' });
     try {
       const det = await getPipe('detector', 'zero-shot-object-detection', ['q4f16', 'fp16', 'q8'], ['q8', 'q4']);
-      const text = DETECT_PROMPTS.map((p) => p + '.').join(' ');
-      const res = await det(raw, [text], { threshold: 0.3 });
+      // Grounding DINO loses recall with long prompts, so ask in small groups.
+      const res = [];
+      for (let i = 0; i < DETECT_PROMPTS.length; i += 6) {
+        const text = DETECT_PROMPTS.slice(i, i + 6).map((p) => p + '.').join(' ');
+        res.push(...(await det(raw, [text], { threshold: 0.25 })));
+      }
+      post('debug', { detections: res.map((r) => `${r.label}:${r.score.toFixed(2)}`) });
       dets = res.map((r) => ({ label: normalizeLabel(r.label), score: r.score, box: [r.box.xmin, r.box.ymin, r.box.xmax, r.box.ymax] }))
         .filter((d) => boxArea(d.box) < w * h * 0.6 && boxArea(d.box) > w * h * 0.002 && d.label !== 'rug');
       // class-agnostic NMS
@@ -245,6 +251,8 @@ async function analyze({ image, mode, key, focal }) {
   const cands = dets.map((d) => ({ ...d, source: 'detector' }));
   for (const a of adeItems) {
     if (cands.some((c) => iou(c.box, a.box) > 0.3 || containment(a.box, c.box) > 0.7)) continue;
+    // cushions/pillows lying on a sofa or bed belong to it
+    if (a.label === 'cushion' && adeItems.some((o) => o !== a && o.area > a.area * 2 && containment(a.box, o.box) > 0.6)) continue;
     cands.push({ label: a.label, score: 0.5, box: a.box, source: 'scene', comp: a.comp, compLabels: a.labels });
   }
 
@@ -274,7 +282,7 @@ async function analyze({ image, mode, key, focal }) {
   if (best) {
     post('status', { text: 'Measuring depth…' });
     try {
-      const dp = await getPipe('depth', 'depth-estimation', ['fp16', 'fp32'], ['q8', 'fp32']);
+      const dp = await getPipe('depth', 'depth-estimation', ['fp32'], ['q8', 'fp32']);
       const out = await dp(raw);
       plane = floorPlaneFromDepth(out.predicted_depth, floor, w, h, focal, dp);
     } catch (e) { console.warn('[vision] depth unavailable', e); }
@@ -401,8 +409,13 @@ async function lamaInpaint({ image, hole }) {
     // dilate mask a little in model space
     const m2 = msk.slice();
     for (let yy = 1; yy < S - 1; yy++) for (let xx = 1; xx < S - 1; xx++) { const i = yy * S + xx; if (msk[i - 1] || msk[i + 1] || msk[i - S] || msk[i + S]) m2[i] = 1; }
+    // blank out the hole (LaMa expects a masked image) and feed inputs by name
+    for (let i = 0; i < S * S; i++) if (m2[i]) { img[i] = 0; img[S * S + i] = 0; img[2 * S * S + i] = 0; }
     const names = sess.inputNames;
-    const feeds = { [names[0]]: new ort.Tensor('float32', img, [1, 3, S, S]), [names[1]]: new ort.Tensor('float32', m2, [1, 1, S, S]) };
+    const maskName = names.find((n) => /mask/i.test(n)) || names[1];
+    const imgName = names.find((n) => n !== maskName) || names[0];
+    const feeds = { [imgName]: new ort.Tensor('float32', img, [1, 3, S, S]), [maskName]: new ort.Tensor('float32', m2, [1, 1, S, S]) };
+    post('debug', { lama: { inputs: names, outputs: sess.outputNames } });
     const out = (await sess.run(feeds))[sess.outputNames[0]];
     const o = out.data;
     let mx = 0; for (let i = 0; i < 1000; i++) mx = Math.max(mx, o[i * 97 % o.length]);
