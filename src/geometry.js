@@ -1,0 +1,146 @@
+// Pinhole camera over a flat floor.
+// Camera coords: x right, y down, z forward. World: origin on the floor directly
+// below the camera, Y up, Z forward (horizontal), X right (horizontal).
+
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/** Up vector in camera coords from pitch (deg, + = looking down) and roll (deg, + = clockwise). */
+export function upFromPitchRoll(pitchDeg, rollDeg = 0) {
+  const p = (pitchDeg * Math.PI) / 180, r = (rollDeg * Math.PI) / 180;
+  // Level camera: up = (0,-1,0). Looking down (p > 0) the optical axis points away
+  // from up, so up gains a negative z component.
+  const up = [0, -Math.cos(p), -Math.sin(p)];
+  // roll about the optical axis (positive = image rotated clockwise)
+  return [up[0] * Math.cos(r) - up[1] * Math.sin(r), up[0] * Math.sin(r) + up[1] * Math.cos(r), up[2]];
+}
+
+export function pitchRollFromUp(up) {
+  const u = norm(up);
+  const pitch = (Math.asin(Math.max(-1, Math.min(1, -u[2]))) * 180) / Math.PI;
+  const roll = (Math.atan2(u[0], -u[1]) * 180) / Math.PI;
+  return { pitch, roll };
+}
+
+/** World-up vector in rear-camera image coords from DeviceOrientation beta/gamma and screen angle. */
+export function upFromDeviceOrientation(betaDeg, gammaDeg, screenAngle = 0) {
+  const b = (betaDeg * Math.PI) / 180, g = (gammaDeg * Math.PI) / 180;
+  const ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
+  const a = ((Math.round(screenAngle / 90) * 90) % 360 + 360) % 360;
+  let ix, iy;
+  if (a === 0) { ix = ux; iy = -uy; }
+  else if (a === 90) { ix = -uy; iy = -ux; }
+  else if (a === 180) { ix = -ux; iy = uy; }
+  else { ix = uy; iy = ux; }
+  return [ix, iy, -uz];
+}
+
+/** Focal length in pixels from a 35mm-equivalent focal length. */
+export function focalPxFrom35mm(f35, width, height) {
+  const diag = Math.hypot(width, height);
+  return (f35 / 43.2666) * diag;
+}
+
+export class Camera {
+  /** @param {{width:number,height:number,f:number,h:number,pitch:number,roll?:number}} o */
+  constructor(o) {
+    this.width = o.width; this.height = o.height;
+    this.f = o.f; this.h = o.h; this.pitch = o.pitch; this.roll = o.roll || 0;
+    this.cx = o.width / 2; this.cy = o.height / 2;
+    this.update();
+  }
+  clone(over = {}) { return new Camera({ ...this.toJSON(), ...over }); }
+  toJSON() { return { width: this.width, height: this.height, f: this.f, h: this.h, pitch: this.pitch, roll: this.roll }; }
+  update() {
+    const U = norm(upFromPitchRoll(this.pitch, this.roll));
+    // forward = optical axis projected onto the floor plane
+    const z = [0, 0, 1];
+    let F = [z[0] - dot(z, U) * U[0], z[1] - dot(z, U) * U[1], z[2] - dot(z, U) * U[2]];
+    F = norm(F);
+    const X = norm(cross(F, U));
+    this.U = U; this.F = F; this.X = X;
+    // horizon: image of points at infinity in the floor plane -> v where ray·U = 0
+    return this;
+  }
+  /** World (X,Y,Z) -> camera coords */
+  toCam([x, y, z]) {
+    const { X, U, F, h } = this;
+    const yy = y - h;
+    return [x * X[0] + yy * U[0] + z * F[0], x * X[1] + yy * U[1] + z * F[1], x * X[2] + yy * U[2] + z * F[2]];
+  }
+  /** World -> pixel. Returns [u, v, depthAlongOpticalAxis]. */
+  project(p) {
+    const c = this.toCam(p);
+    return [this.cx + (this.f * c[0]) / c[2], this.cy + (this.f * c[1]) / c[2], c[2]];
+  }
+  ray(u, v) { return [(u - this.cx) / this.f, (v - this.cy) / this.f, 1]; }
+  /** Pixel -> point on horizontal plane at height y (default floor). null if above horizon. */
+  unproject(u, v, y = 0) {
+    const d = this.ray(u, v);
+    const dY = dot(d, this.U);
+    const dh = y - this.h; // need t*dY = dh
+    if (Math.abs(dY) < 1e-9) return null;
+    const t = dh / dY;
+    if (t <= 0) return null;
+    return [t * dot(d, this.X), y, t * dot(d, this.F)];
+  }
+  /** Height above the floor of the point seen at pixel row vTop, vertically above floor point (x,z). */
+  heightAt(x, z, vTop) {
+    const A = this.toCam([x, 0, z]);
+    const U = this.U, f = this.f, k = vTop - this.cy;
+    const den = k * U[2] - f * U[1];
+    if (Math.abs(den) < 1e-9) return 0;
+    return (f * A[1] - k * A[2]) / den;
+  }
+  /** v coordinate of the horizon at image column u (line). Returns two points spanning the image. */
+  horizon() {
+    // points at infinity along F rotated: direction vectors with dot(d,U)=0
+    const pts = [];
+    for (const ang of [-1.2, 1.2]) {
+      const dir = [Math.sin(ang) * this.X[0] + Math.cos(ang) * this.F[0], Math.sin(ang) * this.X[1] + Math.cos(ang) * this.F[1], Math.sin(ang) * this.X[2] + Math.cos(ang) * this.F[2]];
+      if (dir[2] <= 0) continue;
+      pts.push([this.cx + (this.f * dir[0]) / dir[2], this.cy + (this.f * dir[1]) / dir[2]]);
+    }
+    return pts;
+  }
+  /** Set pitch so the horizon passes through image row v at the centre column. */
+  setHorizonRow(v) {
+    // Horizon above centre (v < cy) means looking down -> positive pitch.
+    this.pitch = (Math.atan((this.cy - v) / this.f) * 180) / Math.PI;
+    return this.update();
+  }
+  horizonRow() { return this.cy - Math.tan((this.pitch * Math.PI) / 180) * this.f; }
+}
+
+/**
+ * Fit the floor plane to 3D points (camera coords) with RANSAC.
+ * Returns {up (unit normal pointing toward camera side), h (camera height)} or null.
+ */
+export function fitFloorPlane(points, iters = 300, tol = 0.03) {
+  const n = points.length;
+  if (n < 50) return null;
+  let best = null, bestCount = 0;
+  let seed = 12345;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let it = 0; it < iters; it++) {
+    const a = points[(rnd() * n) | 0], b = points[(rnd() * n) | 0], c = points[(rnd() * n) | 0];
+    let nrm = cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+    const l = Math.hypot(...nrm);
+    if (l < 1e-9) continue;
+    nrm = [nrm[0] / l, nrm[1] / l, nrm[2] / l];
+    let d = -dot(nrm, a);
+    // orient so the camera (origin) is on the positive side: dot(n,0)+d > 0
+    if (d < 0) { nrm = nrm.map((x) => -x); d = -d; }
+    // the floor normal must point roughly "up" in the image (-y)
+    if (nrm[1] > -0.5) continue;
+    const t = tol * d;
+    let count = 0;
+    for (let i = 0; i < n; i += 2) if (Math.abs(dot(nrm, points[i]) + d) < t) count++;
+    if (count > bestCount) { bestCount = count; best = { up: nrm, h: d }; }
+  }
+  if (!best || bestCount < n * 0.15) return null;
+  return best;
+}
+
+export { dot, norm, cross };
