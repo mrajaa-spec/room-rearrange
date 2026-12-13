@@ -299,6 +299,7 @@ async function analyze({ image, mode, key, focal }) {
       const dp = await getPipe('depth', 'depth-estimation', ['fp32'], ['q8', 'fp32']);
       const out = await dp(raw);
       plane = floorPlaneFromDepth(out.predicted_depth, floor, w, h, focal, wall);
+      for (const it of items) it.depthPts = maskDepthPoints(out.predicted_depth, it.mask, w, h, focal);
       const D = out.predicted_depth.data; let mn = Infinity, mx = -Infinity; for (let i = 0; i < D.length; i += 97) { mn = Math.min(mn, D[i]); mx = Math.max(mx, D[i]); }
       post('debug', { depth: { dims: out.predicted_depth.dims, min: mn, max: mx, floorSamples: plane.points, wallSamples: plane.wallSamples ? plane.wallSamples.length : 0 } });
     } catch (e) { console.warn('[vision] depth unavailable', e); }
@@ -339,6 +340,22 @@ function pickPoints(c, furn, w, h) {
   }
   if (!pts.length) pts.push([cx, cy]);
   return pts;
+}
+
+/** Up to ~400 camera-space points (flat [x,y,z,...]) sampled inside a cropped item mask. */
+function maskDepthPoints(depthT, m, w, h, focal) {
+  const [dh, dw] = depthT.dims.slice(-2);
+  const D = depthT.data, sx = dw / w, sy = dh / h;
+  const step = Math.max(1, Math.round(Math.sqrt(m.area / 400)));
+  const out = [];
+  for (let y = 0; y < m.h; y += step) for (let x = 0; x < m.w; x += step) {
+    if (!m.data[y * m.w + x]) continue;
+    const gx = m.x + x, gy = m.y + y;
+    const z = D[Math.min(dh - 1, (gy * sy) | 0) * dw + Math.min(dw - 1, (gx * sx) | 0)];
+    if (!(z > 0.05)) continue;
+    out.push(+(((gx - w / 2) / focal) * z).toFixed(3), +(((gy - h / 2) / focal) * z).toFixed(3), +z.toFixed(3));
+  }
+  return out;
 }
 
 function floorPlaneFromDepth(depthT, floor, w, h, focal, wall) {

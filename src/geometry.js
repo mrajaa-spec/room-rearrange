@@ -47,11 +47,20 @@ export class Camera {
   constructor(o) {
     this.width = o.width; this.height = o.height;
     this.f = o.f; this.h = o.h; this.pitch = o.pitch; this.roll = o.roll || 0;
+    this.depthScale = o.depthScale || 0; // metres per depth-model unit, 0 = no depth
     this.cx = o.width / 2; this.cy = o.height / 2;
     this.update();
   }
-  clone(over = {}) { return new Camera({ ...this.toJSON(), ...over }); }
-  toJSON() { return { width: this.width, height: this.height, f: this.f, h: this.h, pitch: this.pitch, roll: this.roll }; }
+  clone(over = {}) {
+    const o = { ...this.toJSON(), ...over };
+    // a rescaled camera height rescales metric depth with it; a manual tilt change invalidates it
+    if (over.h && this.depthScale && !('depthScale' in over)) o.depthScale = this.depthScale * (over.h / this.h);
+    if ((('pitch' in over && over.pitch !== this.pitch) || ('roll' in over && over.roll !== this.roll)) && !('depthScale' in over)) o.depthScale = 0;
+    return new Camera(o);
+  }
+  toJSON() { return { width: this.width, height: this.height, f: this.f, h: this.h, pitch: this.pitch, roll: this.roll, depthScale: this.depthScale }; }
+  /** Camera coords -> world (X right, Y up from floor, Z forward along the floor). */
+  fromCam(c) { const { X, U, F, h } = this; return [dot(c, X), h + dot(c, U), dot(c, F)]; }
   update() {
     const U = norm(upFromPitchRoll(this.pitch, this.roll));
     // forward = optical axis projected onto the floor plane
