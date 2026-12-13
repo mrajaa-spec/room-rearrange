@@ -76,7 +76,7 @@ export function makeBackground(imageCanvas, items) {
 export function buildRoom({ id, name, imageCanvas, analysis, camera }) {
   const w = imageCanvas.width, h = imageCanvas.height;
   const src = imageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h);
-  const items = analysis.items.map((it) => makePhotoItem(src, w, h, it.mask, it.label, { source: it.source, score: it.score }));
+  const items = analysis.items.map((it) => makePhotoItem(src, w, h, it.mask, it.label, { source: it.source, score: it.score, depthPts: it.depthPts || null }));
   const background = makeBackground(imageCanvas, items);
   const room = new Room({ id, name, w, h, image: imageCanvas, background, floor: analysis.floor, camera, items });
   room.layoutFromCamera();
@@ -112,6 +112,20 @@ export class Room {
       if (!(hm > 0)) hm = PRIORS[it.label]?.h || 0.5;
       const ex = this.edgeWidth(it, front[2], d, 0, hm);
       if (ex && ex.w > wm * 0.4) { wm = ex.w; d = depthPrior(it.label, wm); front[0] = ex.cx; }
+      // Metric depth sees through occlusion and cropping: if the object's nearest surface is
+      // clearly closer than its visible "floor contact" says, the base is hidden (legs cut off
+      // by the frame, or behind something), so place it by depth instead.
+      const dz = this.depthFront(it);
+      if (dz && dz.z < front[2] * 0.85) {
+        front[2] = dz.z; front[0] = dz.x;
+        const zc2 = cam.toCam([dz.x, 0, dz.z])[2];
+        wm = (it.px.widthPx * zc2) / cam.f;
+        d = depthPrior(it.label, wm);
+        hm = dz.top > 0.05 ? dz.top : hm;
+        const ex2 = this.edgeWidth(it, front[2], d, 0, hm);
+        if (ex2 && ex2.w > wm * 0.4) { wm = ex2.w; d = depthPrior(it.label, wm); front[0] = ex2.cx; }
+        it.placedBy = 'depth';
+      }
       it.dims = { w: wm, d, h: hm };
       it.home = [front[0], 0, front[2]];
       it.mode = 'floor';
@@ -150,6 +164,21 @@ export class Room {
     }
     for (const it of this.items) this.resetItem(it);
     this.computeBounds();
+  }
+
+  /** Nearest-surface floor position and top height of an item from metric depth, or null. */
+  depthFront(it) {
+    const cam = this.camera, P = it.depthPts;
+    if (!cam.depthScale || !P || P.length < 60) return null;
+    const xs = [], ys = [], zs = [];
+    for (let i = 0; i < P.length; i += 3) {
+      const wp = cam.fromCam([P[i] * cam.depthScale, P[i + 1] * cam.depthScale, P[i + 2] * cam.depthScale]);
+      xs.push(wp[0]); ys.push(wp[1]); zs.push(wp[2]);
+    }
+    const q = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+    const z = q(zs, 0.08);
+    if (!(z > 0.3)) return null;
+    return { z, x: q(xs, 0.5), top: q(ys, 0.97) };
   }
 
   /** Real-world X of image column u at floor depth z and height y. */
