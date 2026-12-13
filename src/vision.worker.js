@@ -310,7 +310,11 @@ async function analyze({ image, mode, key, focal }) {
       post('status', { text: 'Ordering items by depth…' });
       const rp = await getPipe('reldepth', 'depth-estimation', ['fp32'], ['q8', 'fp32']);
       const out = await rp(raw);
-      for (const it of items) it.dispPts = maskDisparity(out.predicted_depth, it.mask, w, h, 400);
+      // pixels claimed by two items (e.g. a sofa mask that runs behind the table) say nothing
+      // about either item's depth, so sample only pixels owned by one item
+      const cover = new Uint8Array(w * h);
+      for (const it of items) { const m = it.mask; for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) if (m.data[y * m.w + x]) { const g = (m.y + y) * w + m.x + x; if (cover[g] < 255) cover[g]++; } }
+      for (const it of items) it.dispPts = maskDisparity(out.predicted_depth, it.mask, w, h, 400, cover);
       plane = plane || { points: 0, samples: null };
       plane.floorDisp = maskDisparity(out.predicted_depth, cropMask(floor, w, h), w, h, 800);
     } catch (e) { console.warn('[vision] relative depth unavailable', e); }
@@ -354,7 +358,7 @@ function pickPoints(c, furn, w, h) {
 }
 
 /** Up to ~n samples [u, v, disparity, ...] (image px) inside a cropped mask. */
-function maskDisparity(t, m, w, h, n) {
+function maskDisparity(t, m, w, h, n, cover) {
   if (!m) return null;
   const [dh, dw] = t.dims.slice(-2);
   const D = t.data, sx = dw / w, sy = dh / h;
@@ -363,6 +367,7 @@ function maskDisparity(t, m, w, h, n) {
   for (let y = 0; y < m.h; y += step) for (let x = 0; x < m.w; x += step) {
     if (!m.data[y * m.w + x]) continue;
     const gx = m.x + x, gy = m.y + y;
+    if (cover && cover[gy * w + gx] > 1) continue;
     const d = D[Math.min(dh - 1, (gy * sy) | 0) * dw + Math.min(dw - 1, (gx * sx) | 0)];
     if (d > 0) out.push(gx, gy, +d.toFixed(4));
   }
