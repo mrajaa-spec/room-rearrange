@@ -10,6 +10,7 @@ export const MODELS = {
   detector: 'onnx-community/grounding-dino-tiny-ONNX',
   sam: 'Xenova/slimsam-77-uniform',
   depth: 'onnx-community/metric3d-vit-small',
+  reldepth: 'onnx-community/depth-anything-v2-small',
 };
 
 let device = null;
@@ -299,10 +300,20 @@ async function analyze({ image, mode, key, focal }) {
       const dp = await getPipe('depth', 'depth-estimation', ['fp32'], ['q8', 'fp32']);
       const out = await dp(raw);
       plane = floorPlaneFromDepth(out.predicted_depth, floor, w, h, focal, wall);
-      for (const it of items) it.depthPts = maskDepthPoints(out.predicted_depth, it.mask, w, h, focal);
       const D = out.predicted_depth.data; let mn = Infinity, mx = -Infinity; for (let i = 0; i < D.length; i += 97) { mn = Math.min(mn, D[i]); mx = Math.max(mx, D[i]); }
       post('debug', { depth: { dims: out.predicted_depth.dims, min: mn, max: mx, floorSamples: plane.points, wallSamples: plane.wallSamples ? plane.wallSamples.length : 0 } });
     } catch (e) { console.warn('[vision] depth unavailable', e); }
+    // Metric3D is good enough for the room's planes but noisy on individual objects
+    // (it put a blurred coffee table behind the sofa). Depth Anything V2 gives clean
+    // relative depth; it is scaled to metres later from the floor's known geometry.
+    try {
+      post('status', { text: 'Ordering items by depth…' });
+      const rp = await getPipe('reldepth', 'depth-estimation', ['fp32'], ['q8', 'fp32']);
+      const out = await rp(raw);
+      for (const it of items) it.dispPts = maskDisparity(out.predicted_depth, it.mask, w, h, 400);
+      plane = plane || { points: 0, samples: null };
+      plane.floorDisp = maskDisparity(out.predicted_depth, cropMask(floor, w, h), w, h, 800);
+    } catch (e) { console.warn('[vision] relative depth unavailable', e); }
   }
 
   post('status', { text: 'Done' });
@@ -342,18 +353,18 @@ function pickPoints(c, furn, w, h) {
   return pts;
 }
 
-/** Up to ~400 camera-space points (flat [x,y,z,...]) sampled inside a cropped item mask. */
-function maskDepthPoints(depthT, m, w, h, focal) {
-  const [dh, dw] = depthT.dims.slice(-2);
-  const D = depthT.data, sx = dw / w, sy = dh / h;
-  const step = Math.max(1, Math.round(Math.sqrt(m.area / 400)));
+/** Up to ~n samples [u, v, disparity, ...] (image px) inside a cropped mask. */
+function maskDisparity(t, m, w, h, n) {
+  if (!m) return null;
+  const [dh, dw] = t.dims.slice(-2);
+  const D = t.data, sx = dw / w, sy = dh / h;
+  const step = Math.max(1, Math.round(Math.sqrt(m.area / n)));
   const out = [];
   for (let y = 0; y < m.h; y += step) for (let x = 0; x < m.w; x += step) {
     if (!m.data[y * m.w + x]) continue;
     const gx = m.x + x, gy = m.y + y;
-    const z = D[Math.min(dh - 1, (gy * sy) | 0) * dw + Math.min(dw - 1, (gx * sx) | 0)];
-    if (!(z > 0.05)) continue;
-    out.push(+(((gx - w / 2) / focal) * z).toFixed(3), +(((gy - h / 2) / focal) * z).toFixed(3), +z.toFixed(3));
+    const d = D[Math.min(dh - 1, (gy * sy) | 0) * dw + Math.min(dw - 1, (gx * sx) | 0)];
+    if (d > 0) out.push(gx, gy, +d.toFixed(4));
   }
   return out;
 }

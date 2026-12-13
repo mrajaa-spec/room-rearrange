@@ -1,5 +1,5 @@
 import exifr from 'exifr';
-import { Camera, focalPxFrom35mm, estimateCameraFromDepth, pitchRollFromUp } from './geometry.js';
+import { Camera, focalPxFrom35mm, estimateCameraFromDepth, fitDisparityScale, pitchRollFromUp } from './geometry.js';
 import { buildRoom, fmtLen, holeMask, makeCanvas } from './scene.js';
 import { ADD_PRESETS } from './labels.js';
 import { saveRoom, listRooms, loadRoom, deleteRoom } from './store.js';
@@ -215,7 +215,7 @@ async function refineBackground(room) {
 function chooseCamera({ w, h, focal, tilt, plane }) {
   const defH = settings.heightCm / 100;
   let pitch = 10, roll = 0, camH = defH, source = 'default';
-  let fit = null, depthScale = 0;
+  let fit = null;
   if (plane && plane.samples) fit = estimateCameraFromDepth(plane.samples, plane.wallSamples, { pitch });
   console.info('[camera]', JSON.stringify({ samples: plane && plane.points, walls: plane && plane.wallSamples && plane.wallSamples.length, fit }));
   if (fit) {
@@ -226,10 +226,11 @@ function chooseCamera({ w, h, focal, tilt, plane }) {
     const cands = [fit.h, (fit.h * focal) / 1000, (fit.h * focal * (1064 / long)) / 1000];
     const sane = cands.filter((x) => x > 0.6 && x < 2.2).sort((a, b) => Math.abs(a - defH) - Math.abs(b - defH));
     if (sane.length) camH = sane[0];
-    depthScale = camH / fit.h;
   }
   if (tilt) { pitch = tilt.pitch; roll = tilt.roll; camH = defH; source = 'sensor'; }
-  const cam = new Camera({ width: w, height: h, f: focal, h: camH, pitch, roll, depthScale: source === 'sensor' ? 0 : depthScale });
+  const cam = new Camera({ width: w, height: h, f: focal, h: camH, pitch, roll });
+  cam.dispScale = fitDisparityScale(cam, plane && plane.floorDisp);
+  console.info('[camera] dispScale', cam.dispScale);
   cam.source = source;
   return cam;
 }

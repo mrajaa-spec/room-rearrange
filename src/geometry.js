@@ -47,18 +47,20 @@ export class Camera {
   constructor(o) {
     this.width = o.width; this.height = o.height;
     this.f = o.f; this.h = o.h; this.pitch = o.pitch; this.roll = o.roll || 0;
-    this.depthScale = o.depthScale || 0; // metres per depth-model unit, 0 = no depth
+    // relative depth (Depth Anything disparity) -> metres: z = 1 / (dispScale * d); 0 = none
+    this.dispScale = o.dispScale || 0;
     this.cx = o.width / 2; this.cy = o.height / 2;
     this.update();
   }
   clone(over = {}) {
     const o = { ...this.toJSON(), ...over };
-    // a rescaled camera height rescales metric depth with it; a manual tilt change invalidates it
-    if (over.h && this.depthScale && !('depthScale' in over)) o.depthScale = this.depthScale * (over.h / this.h);
-    if ((('pitch' in over && over.pitch !== this.pitch) || ('roll' in over && over.roll !== this.roll)) && !('depthScale' in over)) o.depthScale = 0;
+    // disparity scale is calibrated against this camera's floor; any manual change invalidates it
+    if (('h' in over && over.h !== this.h) || ('pitch' in over && over.pitch !== this.pitch) || ('roll' in over && over.roll !== this.roll)) {
+      if (!('dispScale' in over)) o.dispScale = this.dispScale && over.h && over.pitch === undefined && over.roll === undefined ? this.dispScale * (this.h / over.h) : 0;
+    }
     return new Camera(o);
   }
-  toJSON() { return { width: this.width, height: this.height, f: this.f, h: this.h, pitch: this.pitch, roll: this.roll, depthScale: this.depthScale }; }
+  toJSON() { return { width: this.width, height: this.height, f: this.f, h: this.h, pitch: this.pitch, roll: this.roll, dispScale: this.dispScale }; }
   /** Camera coords -> world (X right, Y up from floor, Z forward along the floor). */
   fromCam(c) { const { X, U, F, h } = this; return [dot(c, X), h + dot(c, U), dot(c, F)]; }
   update() {
@@ -224,4 +226,21 @@ export function estimateCameraFromDepth(floorPts, wallPts, { pitch = 10, roll = 
   const h = median(floorPts.map((p) => -dot(up, p)));
   if (!(h > 0.2 && h < 3)) return null;
   return { up, h, how };
+}
+
+/**
+ * Scale for relative disparity so that z = 1 / (k * d) matches the floor geometry of `cam`.
+ * floorDisp: [u, v, d, ...]. Uses the median ratio over floor pixels below the horizon.
+ */
+export function fitDisparityScale(cam, floorDisp) {
+  if (!floorDisp || floorDisp.length < 90) return 0;
+  const ks = [];
+  for (let i = 0; i < floorDisp.length; i += 3) {
+    const p = cam.unproject(floorDisp[i], floorDisp[i + 1], 0);
+    if (!p) continue;
+    const z = cam.toCam(p)[2];
+    if (z > 0.2 && z < 15) ks.push(1 / (z * floorDisp[i + 2]));
+  }
+  if (ks.length < 30) return 0;
+  return median(ks);
 }
