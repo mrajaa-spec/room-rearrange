@@ -260,7 +260,7 @@ async function analyze({ image, mode, key, focal }) {
   post('status', { text: `Cutting out ${cands.length} items…` });
   let samOk = true;
   try { await samEmbed(raw, key); } catch (e) { samOk = false; console.warn('[vision] SAM unavailable', e); }
-  const items = [];
+  const items = [], fulls = [];
   for (const c of cands) {
     let full = null;
     if (samOk) {
@@ -272,6 +272,20 @@ async function analyze({ image, mode, key, focal }) {
       if (c.compLabels) { for (let i = 0; i < full.length; i++) full[i] = c.compLabels[i] === c.comp.id ? 1 : 0; }
       else for (let y = Math.max(0, c.box[1] | 0); y < Math.min(h, c.box[3]); y++) for (let x = Math.max(0, c.box[0] | 0); x < Math.min(w, c.box[2]); x++) full[y * w + x] = furn[y * w + x] || 1;
     }
+    fulls.push({ c, full });
+  }
+  // Cushions sitting on a sofa/bed/armchair move with it: fold their pixels into that item.
+  const SEATS = new Set(['sofa', 'armchair', 'bed', 'chair', 'bench', 'ottoman']);
+  for (const f of fulls) {
+    if (f.c.label !== 'cushion') continue;
+    const host = fulls.filter((o) => SEATS.has(o.c.label) && containment(f.c.box, o.c.box) > 0.6)
+      .sort((a, b) => boxArea(b.c.box) - boxArea(a.c.box))[0];
+    if (!host) continue;
+    for (let i = 0; i < host.full.length; i++) host.full[i] |= f.full[i];
+    f.merged = true;
+  }
+  for (const { c, full, merged } of fulls) {
+    if (merged) continue;
     const m = cropMask(full, w, h);
     if (!m || m.area < w * h * 0.0015) continue;
     items.push({ label: c.label, score: c.score, source: c.source, mask: m });
@@ -284,9 +298,9 @@ async function analyze({ image, mode, key, focal }) {
     try {
       const dp = await getPipe('depth', 'depth-estimation', ['fp32'], ['q8', 'fp32']);
       const out = await dp(raw);
-      plane = floorPlaneFromDepth(out.predicted_depth, floor, w, h, focal, dp);
+      plane = floorPlaneFromDepth(out.predicted_depth, floor, w, h, focal, wall);
       const D = out.predicted_depth.data; let mn = Infinity, mx = -Infinity; for (let i = 0; i < D.length; i += 97) { mn = Math.min(mn, D[i]); mx = Math.max(mx, D[i]); }
-      post('debug', { depth: { dims: out.predicted_depth.dims, min: mn, max: mx, floorSamples: plane.points } });
+      post('debug', { depth: { dims: out.predicted_depth.dims, min: mn, max: mx, floorSamples: plane.points, wallSamples: plane.wallSamples ? plane.wallSamples.length : 0 } });
     } catch (e) { console.warn('[vision] depth unavailable', e); }
   }
 
@@ -327,20 +341,26 @@ function pickPoints(c, furn, w, h) {
   return pts;
 }
 
-function floorPlaneFromDepth(depthT, floor, w, h, focal) {
-  // depthT: Tensor [H, W] z-depth (canonical metric). Back-project floor pixels.
+function floorPlaneFromDepth(depthT, floor, w, h, focal, wall) {
+  // depthT: Tensor [H, W] metric z-depth. Back-project floor (and wall) pixels.
   const [dh, dw] = depthT.dims.slice(-2);
   const D = depthT.data;
-  const pts = [];
   const step = Math.max(2, Math.round(Math.sqrt((w * h) / 6000)));
   const sx = dw / w, sy = dh / h;
-  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
-    if (!floor[y * w + x]) continue;
-    const z = D[Math.min(dh - 1, (y * sy) | 0) * dw + Math.min(dw - 1, (x * sx) | 0)];
-    if (!(z > 0.05)) continue;
-    pts.push([((x - w / 2) / focal) * z, ((y - h / 2) / focal) * z, z]);
-  }
-  return { points: pts.length, samples: pts.length > 50 ? pts : null };
+  const sample = (mask, st) => {
+    const pts = [];
+    if (!mask) return pts;
+    for (let y = 0; y < h; y += st) for (let x = 0; x < w; x += st) {
+      if (!mask[y * w + x]) continue;
+      const z = D[Math.min(dh - 1, (y * sy) | 0) * dw + Math.min(dw - 1, (x * sx) | 0)];
+      if (!(z > 0.05)) continue;
+      pts.push([((x - w / 2) / focal) * z, ((y - h / 2) / focal) * z, z]);
+    }
+    return pts;
+  };
+  const pts = sample(floor, step);
+  const wallPts = sample(wall, step * 2);
+  return { points: pts.length, samples: pts.length >= 30 ? pts : null, wallSamples: wallPts.length >= 60 ? wallPts : null };
 }
 
 // ---------------------------------------------------------------- LaMa inpainting

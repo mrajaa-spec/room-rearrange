@@ -144,3 +144,75 @@ export function fitFloorPlane(points, iters = 300, tol = 0.03) {
 }
 
 export { dot, norm, cross };
+
+function median(a) { const s = Float64Array.from(a).sort(); return s.length ? s[s.length >> 1] : NaN; }
+
+/** RANSAC the dominant near-vertical planes (walls) in a point cloud; returns unit normals. */
+export function fitWallNormals(points, maxPlanes = 2, iters = 300, tol = 0.03) {
+  let pts = points.slice();
+  const normals = [];
+  let seed = 777;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let k = 0; k < maxPlanes && pts.length >= 60; k++) {
+    let best = null, bestCount = 0;
+    for (let it = 0; it < iters; it++) {
+      const a = pts[(rnd() * pts.length) | 0], b = pts[(rnd() * pts.length) | 0], c = pts[(rnd() * pts.length) | 0];
+      let n = cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+      const l = Math.hypot(...n);
+      if (l < 1e-9) continue;
+      n = n.map((x) => x / l);
+      if (Math.abs(n[1]) > 0.45) continue; // walls are roughly vertical in the image
+      const d = -dot(n, a);
+      if (Math.abs(d) < 0.3) continue; // planes through the camera are back-projection artefacts
+      const t = tol * Math.abs(d);
+      let count = 0;
+      for (let i = 0; i < pts.length; i += 2) if (Math.abs(dot(n, pts[i]) + d) < t) count++;
+      if (count > bestCount) { bestCount = count; best = { n, d }; }
+    }
+    if (!best || bestCount * 2 < pts.length * 0.25 || bestCount < 30) break;
+    if (normals.some((m) => Math.abs(dot(m, best.n)) > 0.87)) break; // same wall again
+    normals.push(best.n);
+    const t = tol * Math.abs(best.d);
+    pts = pts.filter((p) => Math.abs(dot(best.n, p) + best.d) >= t);
+  }
+  return normals;
+}
+
+/**
+ * Camera up vector and height from metric depth samples of floor (and wall) pixels.
+ * A thin strip of visible floor makes a direct plane fit unreliable, so the up vector
+ * comes from the best-conditioned source: the floor plane if it is sane, else the
+ * walls (which must be vertical), else the prior pitch. Height is the robust median
+ * distance of floor points along that up vector.
+ */
+export function estimateCameraFromDepth(floorPts, wallPts, { pitch = 10, roll = 0 } = {}) {
+  if (!floorPts || floorPts.length < 30) return null;
+  const sane = (up) => { const pr = pitchRollFromUp(up); return pr.pitch > -15 && pr.pitch < 40 && Math.abs(pr.roll) < 15; };
+  let up = null, how = 'prior';
+  const fit = fitFloorPlane(floorPts, 600, 0.03);
+  if (fit && sane(fit.up)) {
+    // only trust the floor normal when the floor spans enough depth to pin down the tilt
+    const zs = floorPts.map((p) => p[2]).sort((a, b) => a - b);
+    const z10 = zs[(zs.length * 0.1) | 0], z90 = zs[(zs.length * 0.9) | 0];
+    if (z90 / z10 > 1.8) { up = fit.up; how = 'floor'; }
+  }
+  if (!up && wallPts && wallPts.length >= 60) {
+    const ns = fitWallNormals(wallPts);
+    if (ns.length >= 2) {
+      let u = norm(cross(ns[0], ns[1]));
+      if (u[1] > 0) u = u.map((x) => -x);
+      if (sane(u)) { up = u; how = 'walls'; }
+    }
+    if (!up && ns.length === 1) {
+      const prior = upFromPitchRoll(pitch, roll);
+      const n = ns[0];
+      const k = dot(prior, n);
+      const u = norm([prior[0] - k * n[0], prior[1] - k * n[1], prior[2] - k * n[2]]);
+      if (sane(u)) { up = u; how = 'wall'; }
+    }
+  }
+  if (!up) up = upFromPitchRoll(pitch, roll);
+  const h = median(floorPts.map((p) => -dot(up, p)));
+  if (!(h > 0.2 && h < 3)) return null;
+  return { up, h, how };
+}
