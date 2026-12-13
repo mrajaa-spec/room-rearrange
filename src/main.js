@@ -1,5 +1,5 @@
 import exifr from 'exifr';
-import { Camera, focalPxFrom35mm, fitFloorPlane, pitchRollFromUp } from './geometry.js';
+import { Camera, focalPxFrom35mm, estimateCameraFromDepth, pitchRollFromUp } from './geometry.js';
 import { buildRoom, fmtLen, holeMask, makeCanvas } from './scene.js';
 import { ADD_PRESETS } from './labels.js';
 import { saveRoom, listRooms, loadRoom, deleteRoom } from './store.js';
@@ -216,11 +216,11 @@ function chooseCamera({ w, h, focal, tilt, plane }) {
   const defH = settings.heightCm / 100;
   let pitch = 10, roll = 0, camH = defH, source = 'default';
   let fit = null;
-  if (plane && plane.samples) fit = fitFloorPlane(plane.samples);
-  console.info('[camera]', JSON.stringify({ samples: plane && plane.points, fit: fit && { up: fit.up, h: fit.h } }));
+  if (plane && plane.samples) fit = estimateCameraFromDepth(plane.samples, plane.wallSamples, { pitch });
+  console.info('[camera]', JSON.stringify({ samples: plane && plane.points, walls: plane && plane.wallSamples && plane.wallSamples.length, fit }));
   if (fit) {
     const pr = pitchRollFromUp(fit.up);
-    pitch = pr.pitch; roll = pr.roll; source = 'depth';
+    pitch = pr.pitch; roll = pr.roll; source = 'depth-' + fit.how;
     // Metric3D predicts depth for a canonical camera; try the plausible rescalings and keep the sane one.
     const long = Math.max(w, h);
     const cands = [fit.h, (fit.h * focal) / 1000, (fit.h * focal * (1064 / long)) / 1000];
