@@ -76,7 +76,7 @@ export function makeBackground(imageCanvas, items) {
 export function buildRoom({ id, name, imageCanvas, analysis, camera }) {
   const w = imageCanvas.width, h = imageCanvas.height;
   const src = imageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h);
-  const items = analysis.items.map((it) => makePhotoItem(src, w, h, it.mask, it.label, { source: it.source, score: it.score, depthPts: it.depthPts || null }));
+  const items = analysis.items.map((it) => makePhotoItem(src, w, h, it.mask, it.label, { source: it.source, score: it.score, dispPts: it.dispPts || null }));
   const background = makeBackground(imageCanvas, items);
   const room = new Room({ id, name, w, h, image: imageCanvas, background, floor: analysis.floor, camera, items });
   room.layoutFromCamera();
@@ -121,7 +121,7 @@ export class Room {
         const zc2 = cam.toCam([dz.x, 0, dz.z])[2];
         wm = (it.px.widthPx * zc2) / cam.f;
         d = depthPrior(it.label, wm);
-        hm = dz.top > 0.05 ? dz.top : hm;
+        hm = dz.top > 0.05 && dz.top < 2.6 ? dz.top : cam.heightAt(front[0], front[2] + d * 0.85, it.px.vTop) || hm;
         const ex2 = this.edgeWidth(it, front[2], d, 0, hm);
         if (ex2 && ex2.w > wm * 0.4) { wm = ex2.w; d = depthPrior(it.label, wm); front[0] = ex2.cx; }
         it.placedBy = 'depth';
@@ -166,13 +166,14 @@ export class Room {
     this.computeBounds();
   }
 
-  /** Nearest-surface floor position and top height of an item from metric depth, or null. */
+  /** Nearest-surface floor position and top height of an item from relative depth, or null. */
   depthFront(it) {
-    const cam = this.camera, P = it.depthPts;
-    if (!cam.depthScale || !P || P.length < 60) return null;
+    const cam = this.camera, P = it.dispPts, k = cam.dispScale;
+    if (!k || !P || P.length < 60) return null;
     const xs = [], ys = [], zs = [];
     for (let i = 0; i < P.length; i += 3) {
-      const wp = cam.fromCam([P[i] * cam.depthScale, P[i + 1] * cam.depthScale, P[i + 2] * cam.depthScale]);
+      const z = 1 / (k * P[i + 2]);
+      const wp = cam.fromCam([((P[i] - cam.cx) / cam.f) * z, ((P[i + 1] - cam.cy) / cam.f) * z, z]);
       xs.push(wp[0]); ys.push(wp[1]); zs.push(wp[2]);
     }
     const q = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
