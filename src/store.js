@@ -84,3 +84,22 @@ export async function listScans() {
   const all = await tx('readonly', (s) => s.getAll(), 'scans');
   return (all || []).map((r) => ({ id: r.id, name: r.name, updated: r.updated, thumb: r.thumb, is3d: true })).sort((a, b) => b.updated - a.updated);
 }
+
+// ---- videos sent to KIRI, kept so a failed scan can be retried or saved (separate DB, no migration)
+function vdb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('room-rearrange-videos', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('videos');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function vtx(mode, fn) {
+  const db = await vdb();
+  return new Promise((res, rej) => {
+    const t = db.transaction('videos', mode); const q = fn(t.objectStore('videos'));
+    t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error);
+  });
+}
+export const saveVideo = (key, file) => vtx('readwrite', (s) => s.put(file, key));
+export const loadVideo = (key) => vtx('readonly', (s) => s.get(key));
+export const deleteVideo = (key) => vtx('readwrite', (s) => s.delete(key));

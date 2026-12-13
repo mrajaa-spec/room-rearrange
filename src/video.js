@@ -9,7 +9,8 @@ export async function startPreview(video) {
 }
 
 function pickMime() {
-  const opts = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  // plain 'video/mp4' in Chrome means VP9-in-MP4, which KIRI's servers may not decode; ask for H.264 explicitly
+  const opts = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.4d0028', 'video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   return opts.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
 }
 

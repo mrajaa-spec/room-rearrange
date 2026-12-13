@@ -4,7 +4,8 @@ import { Room3D, readSplatFile, fmt } from './three/viewer.js';
 import { makeSyntheticScan } from './three/synthetic.js';
 import * as kiri from './kiri.js';
 import { startPreview, startRecording, stopRecording, stopPreview, elapsed } from './video.js';
-import { saveScan, loadScan, listScans, deleteScan } from './store.js';
+import { saveScan, loadScan, listScans, deleteScan, saveVideo, loadVideo, deleteVideo } from './store.js';
+import { prepareForKiri, problems } from './videoprep.js';
 import { ADD_PRESETS } from './labels.js';
 
 let room3d = null, current = null, saveT = 0;
@@ -23,12 +24,14 @@ export async function refresh3d() {
   const ul = $('jobs'); ul.innerHTML = '';
   for (const j of js) {
     const li = document.createElement('li');
-    li.innerHTML = `<span><b></b><br><small class="muted"></small></span><span><button class="open">Open</button> <button class="del ghost">✕</button></span>`;
+    li.innerHTML = `<span><b></b><br><small class="muted"></small></span><span><button class="open">Open</button><button class="why">Why?</button> <button class="del ghost">✕</button></span>`;
     li.querySelector('b').textContent = j.name;
     li.querySelector('small').textContent = `${kiri.STATUS[j.status] ?? 'Unknown'} · started ${new Date(j.created).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
     li.querySelector('.open').hidden = j.status !== 2;
     li.querySelector('.open').onclick = () => openJob(j);
-    li.querySelector('.del').onclick = () => { kiri.removeJob(j.serial); refresh3d(); };
+    li.querySelector('.why').hidden = j.status !== 1;
+    li.querySelector('.why').onclick = () => explainFailure(j);
+    li.querySelector('.del').onclick = () => { kiri.removeJob(j.serial); deleteVideo(j.serial).catch(() => {}); refresh3d(); };
     ul.appendChild(li);
   }
   // saved 3D rooms go into the same grid as photo rooms
@@ -107,11 +110,41 @@ function pickVideoFile() {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'video/*';
   inp.onchange = () => inp.files[0] && sendVideo(inp.files[0]); inp.click();
 }
-async function sendVideo(file) {
+const fmtDur = (t) => `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, '0')}`;
+function describe(info) {
+  if (!info) return 'No details were recorded for this scan.';
+  const res = info.outWidth ? `${info.outWidth}×${info.outHeight}` : `${info.width}×${info.height}`;
+  const mb = ((info.outSize || info.size) / 1e6).toFixed(0);
+  return `Sent ${fmtDur(info.duration)} of video, ${res}, ${mb} MB MP4${info.width && info.outWidth && info.outWidth !== info.width ? ` (recorded at ${info.width}×${info.height})` : ''}.`;
+}
+
+async function sendVideo(file, { skipChecks = false } = {}) {
   const name = `Room scan ${new Date().toLocaleDateString()}`;
+  // 1. convert to an MP4 KIRI accepts and check the length
+  busy('Preparing video for 3D…'); progress(0, '');
+  let prepared;
+  try { prepared = await prepareForKiri(file, (f) => progress(f, `${Math.round(f * 100)}%`)); }
+  catch (e) { console.warn('[video] convert failed', e); prepared = { file, info: null, converted: false, note: e.message }; }
+  busy(null);
+  console.info('[video]', JSON.stringify({ converted: prepared.converted, info: prepared.info, note: prepared.note }));
+  const issues = prepared.info ? problems(prepared.info) : [];
+  if (issues.length && !skipChecks) {
+    const go = await new Promise((res) => sheet(`<h3>This video may not scan well</h3><p class="muted"></p><p class="muted">Sending it uses one KIRI credit.</p><div class="foot"><button id="v-again">Record again</button><button id="v-send" class="primary">Send anyway</button></div>`, (b) => {
+      b.querySelector('p').textContent = issues.join(' ');
+      b.querySelector('#v-again').onclick = () => { closeSheet(); res(false); };
+      b.querySelector('#v-send').onclick = () => { closeSheet(); res(true); };
+    }));
+    if (!go) return null;
+  }
+  return upload(prepared.file, name, prepared.info);
+}
+
+async function upload(file, name, info) {
   busy('Uploading video to KIRI Engine…'); progress(0, `${(file.size / 1e6).toFixed(0)} MB`);
   try {
     const job = await kiri.uploadVideo(file, name, (f) => progress(f, `${Math.round(f * 100)}% of ${(file.size / 1e6).toFixed(0)} MB`));
+    kiri.updateJob(job.serial, { info });
+    await saveVideo(job.serial, file).catch((e) => console.warn('keep video failed', e));
     busy(null);
     toast('Uploaded. KIRI is building your 3D room (usually 10–30 min). You can close the app; it will show up on the home screen.', 8000);
     refresh3d(); pollJobs();
@@ -125,7 +158,21 @@ async function sendVideo(file) {
       b.querySelector('#v-save').onclick = () => a.click();
       b.querySelector('#v-close').onclick = closeSheet;
     });
+    return null;
   }
+}
+
+async function explainFailure(j) {
+  const video = await loadVideo(j.serial).catch(() => null);
+  sheet(`<h3>KIRI couldn't build this scan</h3>
+    <p class="muted">KIRI's servers accepted the video but couldn't reconstruct the room. KIRI doesn't report a reason. <span class="sent"></span></p>
+    <p class="muted">The usual causes: walking or turning too fast (blurry frames), too little overlap between views, a very short clip, dim light, or mostly blank walls. Walk slowly, hold the phone steady and keep furniture in view.</p>
+    <div class="foot"><button id="f-save" ${video ? '' : 'hidden'}>Save video</button><button id="f-retry" ${video ? '' : 'hidden'}>Retry upload</button><button id="f-new" class="primary">Record again</button></div>`, (b) => {
+    b.querySelector('.sent').textContent = describe(j.info);
+    b.querySelector('#f-save').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(video); a.download = video.name || 'room-scan.mp4'; a.click(); };
+    b.querySelector('#f-retry').onclick = async () => { closeSheet(); const job = await upload(video, j.name, j.info); if (job) { kiri.removeJob(j.serial); deleteVideo(j.serial).catch(() => {}); refresh3d(); } };
+    b.querySelector('#f-new').onclick = () => { closeSheet(); $('btn-video').click(); };
+  });
 }
 
 async function openJob(j) {
@@ -133,6 +180,7 @@ async function openJob(j) {
   try {
     const { bytes, fileName } = await kiri.download(j.serial, (f) => progress(f, `${Math.round(f * 100)}%`));
     await openBytes(bytes, fileName, j.name, 'kiri-' + j.serial);
+    deleteVideo(j.serial).catch(() => {});
   } catch (e) { busy(null); toast('Download failed: ' + e.message, 6000); }
 }
 
@@ -298,3 +346,6 @@ $('t3-add').onclick = () => {
     b.querySelector('#a3-ok').onclick = () => { room3d.addBox({ name: b.querySelector('#a3-name').value || 'Item', w: +b.querySelector('#a3-w').value, d: +b.querySelector('#a3-d').value, h: +b.querySelector('#a3-h').value, color: '#7c8db5' }); closeSheet(); schedule(); };
   });
 };
+
+// test hook
+window.__rrVideo = { prepareForKiri, problems, sendVideo };
