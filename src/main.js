@@ -217,6 +217,7 @@ function chooseCamera({ w, h, focal, tilt, plane }) {
   let pitch = 10, roll = 0, camH = defH, source = 'default';
   let fit = null;
   if (plane && plane.samples) fit = fitFloorPlane(plane.samples);
+  console.info('[camera]', JSON.stringify({ samples: plane && plane.points, fit: fit && { up: fit.up, h: fit.h } }));
   if (fit) {
     const pr = pitchRollFromUp(fit.up);
     pitch = pr.pitch; roll = pr.roll; source = 'depth';

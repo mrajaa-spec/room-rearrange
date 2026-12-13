@@ -38,7 +38,9 @@ export function normalizeLabel(label) {
   if (!l) return 'item';
   // Grounding DINO can return merged phrases like "coffee table side table"; keep the first known one.
   for (const p of DETECT_PROMPTS) if (l === p) return p;
-  for (const p of DETECT_PROMPTS) if (l.includes(p)) return p;
+  if (/\btable\b/.test(l) && !/(coffee|dining|side) table/.test(l)) return 'table';
+  for (const p of [...DETECT_PROMPTS].sort((a, b) => b.length - a.length)) if (l.includes(p)) return p;
+  if (/\btable\b/.test(l)) return 'table';
   return l.split(' ').slice(0, 2).join(' ');
 }
 

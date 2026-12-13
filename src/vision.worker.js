@@ -235,7 +235,7 @@ async function analyze({ image, mode, key, focal }) {
       }
       post('debug', { detections: res.map((r) => `${r.label}:${r.score.toFixed(2)}`) });
       dets = res.map((r) => ({ label: normalizeLabel(r.label), score: r.score, box: [r.box.xmin, r.box.ymin, r.box.xmax, r.box.ymax] }))
-        .filter((d) => boxArea(d.box) < w * h * 0.6 && boxArea(d.box) > w * h * 0.002 && d.label !== 'rug');
+        .filter((d) => boxArea(d.box) < w * h * 0.9 && boxArea(d.box) > w * h * 0.002 && d.label !== 'rug');
       // class-agnostic NMS
       dets.sort((a, b) => b.score - a.score);
       const kept = [];
@@ -285,6 +285,8 @@ async function analyze({ image, mode, key, focal }) {
       const dp = await getPipe('depth', 'depth-estimation', ['fp32'], ['q8', 'fp32']);
       const out = await dp(raw);
       plane = floorPlaneFromDepth(out.predicted_depth, floor, w, h, focal, dp);
+      const D = out.predicted_depth.data; let mn = Infinity, mx = -Infinity; for (let i = 0; i < D.length; i += 97) { mn = Math.min(mn, D[i]); mx = Math.max(mx, D[i]); }
+      post('debug', { depth: { dims: out.predicted_depth.dims, min: mn, max: mx, floorSamples: plane.points } });
     } catch (e) { console.warn('[vision] depth unavailable', e); }
   }
 
