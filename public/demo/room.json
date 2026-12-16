@@ -1,0 +1,17 @@
+{
+ "credit": "Photo: \"IMG_0186\" by Caz and Craig Makepeace, CC BY 2.0 (flickr.com/photos/teammakepeace/5243275759)",
+ "name": "Sample living room",
+ "camera": {
+  "f": 650,
+  "h": 1.4,
+  "pitch": 8.7,
+  "roll": 0
+ },
+ "items": [
+  "rug",
+  "sofa",
+  "ottoman",
+  "potted plant",
+  "painting"
+ ]
+}

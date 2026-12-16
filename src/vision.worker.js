@@ -293,7 +293,7 @@ async function analyze({ image, mode, key, focal }) {
   }
 
   // 5. Metric depth -> floor plane
-  let plane = null;
+  let plane = null, disp = null;
   if (best) {
     post('status', { text: 'Measuring depth…' });
     try {
@@ -317,11 +317,12 @@ async function analyze({ image, mode, key, focal }) {
       for (const it of items) it.dispPts = maskDisparity(out.predicted_depth, it.mask, w, h, 400, cover);
       plane = plane || { points: 0, samples: null };
       plane.floorDisp = maskDisparity(out.predicted_depth, cropMask(floor, w, h), w, h, 800);
+      disp = packDisparity(out.predicted_depth, 256);
     } catch (e) { console.warn('[vision] relative depth unavailable', e); }
   }
 
   post('status', { text: 'Done' });
-  return { items, floor: packMask(floor), wall: packMask(wall), plane, ms: performance.now() - t0, device };
+  return { items, floor: packMask(floor), wall: packMask(wall), plane, disp, ms: performance.now() - t0, device };
 }
 
 function packMask(m) { return m; }
@@ -372,6 +373,15 @@ function maskDisparity(t, m, w, h, n, cover) {
     if (d > 0) out.push(gx, gy, +d.toFixed(4));
   }
   return out;
+}
+
+/** Whole-photo relative disparity at a small fixed width, used to give cut-outs their real shape in 3D. */
+function packDisparity(t, tw) {
+  const [dh, dw] = t.dims.slice(-2);
+  const D = t.data, w = Math.min(tw, dw), h = Math.max(1, Math.round((w * dh) / dw));
+  const data = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = D[Math.min(dh - 1, Math.floor(((y + 0.5) * dh) / h)) * dw + Math.min(dw - 1, Math.floor(((x + 0.5) * dw) / w))];
+  return { w, h, data };
 }
 
 function floorPlaneFromDepth(depthT, floor, w, h, focal, wall) {

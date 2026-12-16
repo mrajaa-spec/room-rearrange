@@ -15,20 +15,26 @@
   <section id="home" class="screen active">
     <header class="hero">
       <h1>Room Rearrange</h1>
-      <p>Photograph a room, let AI find the furniture, then drag things around to try a new layout, at real size.</p>
+      <p>Photograph your room and it becomes a real 3D room: your own floor, walls and furniture. Move things around, look from other angles and check every fit at true size.</p>
     </header>
     <div class="actions">
-      <button id="btn-video" class="primary big">🎥 3D scan a room (video)</button>
-      <label class="button big">📦 Open a 3D scan file (.ply / .spz / .zip)<input id="scan-input" type="file" accept=".ply,.spz,.splat,.ksplat,.sog,.zip,application/zip,application/octet-stream" hidden /></label>
-      <button id="btn-demo3d" class="ghost">Try the 3D demo room</button>
-      <div class="or">or quick 2D from photos</div>
-      <button id="btn-camera" class="big">📷 Take photos</button>
-      <label class="button big">🖼️ Upload photos<input id="file-input" type="file" accept="image/*" multiple hidden /></label>
-      <button id="btn-demo" class="ghost">Try the demo room</button>
+      <button id="btn-camera" class="primary big">📷 Photograph your room</button>
+      <label class="button big">🖼️ Use photos you already have<input id="file-input" type="file" accept="image/*" multiple hidden /></label>
+      <button id="btn-sample" class="ghost">See a sample room first</button>
     </div>
     <div class="tips">
-      <b>For accurate sizes:</b> stand in a corner, hold the phone upright at chest height, and get as much floor in the shot as you can.
+      <b>For the best 3D room:</b> stand in a corner or doorway, hold the phone upright at chest height, and get the floor and the bottom of the walls in the shot. One photo per wall is plenty.
     </div>
+    <details class="more">
+      <summary>Want to walk all the way around? Full 3D scans</summary>
+      <p class="muted">A photo shows the room from where you stood. A scan lets you view it from anywhere, but takes a slow walk-around video and 10 to 30 minutes of cloud processing.</p>
+      <div class="actions">
+        <button id="btn-video">🎥 Scan a room with video</button>
+        <label class="button">📦 Open a 3D scan file (.ply / .spz / .zip)<input id="scan-input" type="file" accept=".ply,.spz,.splat,.ksplat,.sog,.zip,application/zip,application/octet-stream" hidden /></label>
+      </div>
+    </details>
+    <button id="btn-demo3d" hidden>3D test scan</button>
+    <button id="btn-demo" hidden>Test room</button>
     <h2 id="jobs-title" hidden>3D scans in progress</h2>
     <ul id="jobs" class="jobs"></ul>
     <h2 id="rooms-title" hidden>Your rooms</h2>
@@ -118,12 +124,14 @@
       <button id="ed-export" class="icon" aria-label="Save image">⤓</button>
     </header>
     <div id="stage" class="stage">
-      <canvas id="view"></canvas>
       <div id="hint" class="hint"></div>
+      <div class="views"><button id="vw-photo" class="on">📷 Photo view</button><button id="vw-top">⬒ From above</button></div>
+      <div id="ed-credit" class="credit" hidden></div>
     </div>
     <div id="item-panel" class="item-panel" hidden>
       <div class="item-title"><b id="ip-name" class="cap"></b><span id="ip-dims" class="muted"></span></div>
       <div class="row">
+        <button id="ip-rot">⟳ Turn 90°</button>
         <button id="ip-flip">⇋ Flip</button>
         <button id="ip-hide">🗑 Remove</button>
         <button id="ip-home">⟲ Original spot</button>

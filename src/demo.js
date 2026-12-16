@@ -89,3 +89,20 @@ function crop(full, w, h) {
   for (let y = 0; y < ch; y++) data.set(full.subarray((y + y0) * w + x0, (y + y0) * w + x0 + cw), y * cw);
   return { x: x0, y: y0, w: cw, h: ch, data, area };
 }
+
+/** A real photographed room with ready-made cut-outs (public/demo, built by tools/make-demo.py), so the 3D view can be tried without downloading the AI models. */
+export async function loadSampleRoom() {
+  const img = (url) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Could not load the sample room')); i.src = url; });
+  const [meta, photo, lab] = await Promise.all([fetch('./demo/room.json').then((r) => r.json()), img('./demo/room.jpg'), img('./demo/masks.png')]);
+  const W = photo.naturalWidth, H = photo.naturalHeight;
+  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+  canvas.getContext('2d').drawImage(photo, 0, 0);
+  const lc = document.createElement('canvas'); lc.width = W; lc.height = H;
+  const lctx = lc.getContext('2d', { willReadFrequently: true }); lctx.imageSmoothingEnabled = false; lctx.drawImage(lab, 0, 0);
+  const L = lctx.getImageData(0, 0, W, H).data;
+  const floor = new Uint8Array(W * H), fulls = meta.items.map(() => new Uint8Array(W * H));
+  for (let i = 0; i < W * H; i++) { const v = L[i * 4]; if (v === 255) floor[i] = 1; else if (v > 0 && v <= fulls.length) fulls[v - 1][i] = 1; }
+  const items = meta.items.map((label, k) => ({ label, score: 1, source: 'demo', mask: crop(fulls[k], W, H) }));
+  const camera = new Camera({ width: W, height: H, ...meta.camera });
+  return { canvas, analysis: { items, floor, plane: null }, camera, name: meta.name, credit: meta.credit };
+}

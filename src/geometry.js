@@ -47,6 +47,9 @@ export class Camera {
   constructor(o) {
     this.width = o.width; this.height = o.height;
     this.f = o.f; this.h = o.h; this.pitch = o.pitch; this.roll = o.roll || 0;
+    // degrees the world's Z axis is turned (about vertical) away from the viewing direction, so that
+    // X and Z run along the room's walls even when the photo was taken at an angle to them
+    this.yaw = o.yaw || 0;
     // relative depth (Depth Anything disparity) -> metres: z = 1 / (dispScale * d); 0 = none
     this.dispScale = o.dispScale || 0;
     this.cx = o.width / 2; this.cy = o.height / 2;
@@ -60,7 +63,7 @@ export class Camera {
     }
     return new Camera(o);
   }
-  toJSON() { return { width: this.width, height: this.height, f: this.f, h: this.h, pitch: this.pitch, roll: this.roll, dispScale: this.dispScale }; }
+  toJSON() { return { width: this.width, height: this.height, f: this.f, h: this.h, pitch: this.pitch, roll: this.roll, yaw: this.yaw, dispScale: this.dispScale }; }
   /** Camera coords -> world (X right, Y up from floor, Z forward along the floor). */
   fromCam(c) { const { X, U, F, h } = this; return [dot(c, X), h + dot(c, U), dot(c, F)]; }
   update() {
@@ -69,7 +72,12 @@ export class Camera {
     const z = [0, 0, 1];
     let F = [z[0] - dot(z, U) * U[0], z[1] - dot(z, U) * U[1], z[2] - dot(z, U) * U[2]];
     F = norm(F);
-    const X = norm(cross(F, U));
+    let X = norm(cross(F, U));
+    if (this.yaw) {
+      const a = (this.yaw * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
+      const F2 = [F[0] * c + X[0] * sn, F[1] * c + X[1] * sn, F[2] * c + X[2] * sn];
+      X = [X[0] * c - F[0] * sn, X[1] * c - F[1] * sn, X[2] * c - F[2] * sn]; F = F2;
+    }
     this.U = U; this.F = F; this.X = X;
     // horizon: image of points at infinity in the floor plane -> v where ray·U = 0
     return this;
