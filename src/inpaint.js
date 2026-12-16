@@ -83,14 +83,17 @@ export function inpaint(img, hole) {
       // choose a source run of the same length to the left or right
       const leftOk = x - runLen >= 0 && !anyHole(hole, w, y, x - runLen, x);
       const rightOk = x2 + runLen <= w && !anyHole(hole, w, y, x2, x2 + runLen);
-      const off = leftOk && (!rightOk || rnd() < 0.5) ? -runLen : rightOk ? runLen : 0;
+      const preferLeft = leftOk && (!rightOk || rnd() < 0.5);
       for (let xi = x; xi < x2; xi++) {
         const k = y * w + xi;
         let dr = 0, dg = 0, db = 0;
-        if (off) {
-          // mirror the source so seams line up with the hole edge
-          const sxi = off < 0 ? x - 1 - (xi - x) : x2 + (x2 - 1 - xi);
-          const s = y * w + Math.max(0, Math.min(w - 1, sxi));
+        // mirror the source so seams line up with the hole edge; if the preferred side is itself
+        // unknown at that spot, try the other side so partly blocked rows still get real texture
+        const sl = x - 1 - (xi - x), sr = x2 + (x2 - 1 - xi);
+        const okL = sl >= 0 && !hole[y * w + sl], okR = sr < w && !hole[y * w + sr];
+        const sxi = (preferLeft && okL) || !okR ? (okL ? sl : -1) : sr;
+        if (sxi >= 0) {
+          const s = y * w + sxi;
           dr = data[s * 4] - blur[s * 3]; dg = data[s * 4 + 1] - blur[s * 3 + 1]; db = data[s * 4 + 2] - blur[s * 3 + 2];
         }
         data[k * 4] = clamp(base[k * 3] + dr * 0.9);

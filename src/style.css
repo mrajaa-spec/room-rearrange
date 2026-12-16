@@ -39,7 +39,15 @@ button.ghost { background: transparent; }
 .topbar .icon { width: 42px; height: 42px; padding: 0; font-size: 22px; }
 .room-name { flex: 1; min-width: 0; background: transparent; border: 0; font-weight: 600; font-size: 17px; padding: 6px; }
 .stage { flex: 1; position: relative; overflow: hidden; display: grid; place-items: center; background: #020617; touch-action: none; }
-#view { max-width: 100%; max-height: 100%; touch-action: none; display: block; }
+#view { touch-action: none; display: block; }
+.labels3d { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; overflow: hidden; }
+.pill3d { position: absolute; transform: translate(-50%, -50%); background: rgba(15,23,42,0.88); color: #fff; padding: 3px 9px; border-radius: 99px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.pill3d.plan { background: rgba(15,23,42,0.7); font-weight: 500; font-size: 12px; text-transform: capitalize; }
+.pill3d.gap { background: #fbbf24; color: #111; }
+.pill3d.measure { background: #f472b6; color: #111; }
+.views button.on { background: #0c4a6e; border-color: var(--accent); }
+.credit { position: absolute; left: 8px; right: 8px; bottom: 50px; font-size: 11px; color: rgba(226,232,240,0.7); background: rgba(15,23,42,0.6); padding: 2px 6px; border-radius: 6px; pointer-events: none; z-index: 2; }
+#stage .hint, #stage .views { z-index: 3; }
 .hint { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,0.88); padding: 6px 12px; border-radius: 99px; font-size: 14px; pointer-events: none; max-width: 92%; text-align: center; }
 .hint:empty { display: none; }
 .item-panel { background: var(--panel); border-top: 1px solid var(--line); padding: 8px 10px; }
@@ -90,3 +98,8 @@ button.ghost { background: transparent; }
 .views { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 4px; z-index: 2; }
 .views button { padding: 6px 10px; font-size: 13px; background: rgba(15,23,42,0.85); }
 #stage3d .hint { z-index: 2; }
+
+.more { background: var(--panel); border-radius: 12px; padding: 10px 12px; }
+.more summary { cursor: pointer; font-size: 15px; }
+.more .actions { margin-top: 8px; }
+.more .button, .more button { width: 100%; padding: 12px; }

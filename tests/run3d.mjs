@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 const PORT = 4181, out = 'test-results';
 mkdirSync(out, { recursive: true });
-const server = spawn('npx', ['vite', 'preview', '--port', String(PORT), '--strictPort', '--bypass-lock'], { stdio: 'pipe', detached: true });
+const server = spawn('node', ['node_modules/vite/bin/vite.js', 'preview', '--port', String(PORT), '--strictPort'], { stdio: 'pipe' });
 await new Promise((r) => { server.stdout.on('data', (d) => String(d).includes(String(PORT)) && r()); setTimeout(r, 6000); });
 const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
@@ -16,7 +16,7 @@ let fail = 0;
 const check = (n, ok, info = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${n} ${info}`); if (!ok) fail++; };
 try {
   await page.goto(`http://localhost:${PORT}/`);
-  await page.click('#btn-demo3d');
+  await page.evaluate(() => document.getElementById('btn-demo3d').click()); // the button is hidden from the home screen
   await page.waitForFunction(() => window.__rr3d && window.__rr3d.items.length > 0, null, { timeout: 60000 });
   await page.waitForTimeout(2500);
   await page.screenshot({ path: `${out}/3d-1-open.png` });
@@ -67,6 +67,6 @@ try {
 } catch (e) { console.log('ERROR', e.message); fail++; }
 check('no page errors', errors.length === 0, errors.slice(0, 5).join(' | '));
 await browser.close();
-process.kill(-server.pid);
+server.kill();
 console.log(fail ? `${fail} FAILED` : 'ALL PASSED');
 process.exit(fail ? 1 : 0);

@@ -1,5 +1,5 @@
 // IndexedDB persistence for rooms (photos, cut-outs, layout).
-import { Room, makeCanvas, Camera } from './scene.js';
+import { Room, makeCanvas, Camera, completeOccluded } from './scene.js';
 
 const DB = 'room-rearrange', STORE = 'rooms';
 function open() {
@@ -33,7 +33,7 @@ async function fromBlob(b) {
 export async function saveRoom(room) {
   const items = [];
   for (const it of room.items) {
-    const { sprite, _alpha, mask, ...rest } = it;
+    const { sprite, _alpha, mask, fill, fillMask, ...rest } = it;
     items.push({ ...JSON.parse(JSON.stringify(rest)), mask, spriteBlob: sprite ? await toBlob(sprite) : null });
   }
   const rec = {
@@ -41,6 +41,7 @@ export async function saveRoom(room) {
     image: await toBlob(room.image, 'image/jpeg', 0.9), background: await toBlob(room.background, 'image/jpeg', 0.9),
     thumb: await toBlob(thumb(room), 'image/jpeg', 0.8),
     floor: room.floor, camera: room.camera.toJSON(), bounds: room.bounds, items,
+    disp: room.disp || null, credit: room.credit || null, calibSource: room.calibSource || null,
   };
   await tx('readwrite', (s) => s.put(rec));
 }
@@ -67,10 +68,13 @@ export async function loadRoom(id) {
   }
   const room = new Room({
     id: r.id, name: r.name, w: r.w, h: r.h, image: await fromBlob(r.image), background: await fromBlob(r.background),
-    floor: r.floor, camera: new Camera(r.camera), items,
+    floor: r.floor, camera: new Camera(r.camera), items, disp: r.disp || null, credit: r.credit || null,
   });
+  room.calibSource = r.calibSource || null;
   room.bounds = r.bounds;
   if (!room.bounds) room.computeBounds();
+  room.rebuildShell();
+  completeOccluded(room);
   return room;
 }
 

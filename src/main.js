@@ -1,10 +1,11 @@
 import exifr from 'exifr';
 import { Camera, focalPxFrom35mm, estimateCameraFromDepth, fitDisparityScale, pitchRollFromUp } from './geometry.js';
 import { buildRoom, fmtLen, holeMask, makeCanvas } from './scene.js';
+import { RoomView } from './view3d.js';
 import { ADD_PRESETS } from './labels.js';
 import { saveRoom, listRooms, loadRoom, deleteRoom } from './store.js';
 import { startCamera, stopCamera, grabFrame, requestOrientation, currentTilt } from './camera.js';
-import { makeDemo } from './demo.js';
+import { makeDemo, loadSampleRoom } from './demo.js';
 
 import { $, show, busy, toast, sheet, closeSheet } from './ui.js';
 import './main3d.js';
@@ -79,6 +80,19 @@ $('btn-demo').onclick = async () => {
   await saveRoom(room).catch(() => {});
   busy(null);
   openEditor(room);
+};
+
+$('btn-sample').onclick = async () => {
+  busy('Opening the sample room…');
+  try {
+    const d = await loadSampleRoom();
+    await new Promise((r) => setTimeout(r, 30));
+    const room = buildRoom({ id: 'sample-room', name: d.name, imageCanvas: d.canvas, analysis: d.analysis, camera: d.camera, credit: d.credit });
+    room.calibSource = 'manual';
+    await saveRoom(room).catch(() => {});
+    busy(null);
+    openEditor(room);
+  } catch (e) { busy(null); toast(e.message, 5000); }
 };
 
 $('file-input').onchange = async (e) => {
@@ -208,6 +222,7 @@ async function refineBackground(room) {
     const bg = makeCanvas(room.w, room.h);
     bg.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(res.data), res.width, res.height), 0, 0);
     room.background = bg;
+    kick();
     await saveRoom(room).catch(() => {});
   } catch (e) { console.warn('[lama] skipped', e); }
 }
@@ -236,8 +251,8 @@ function chooseCamera({ w, h, focal, tilt, plane }) {
 }
 
 // ------------------------------------------------------------------ editor
-let room = null, mode = 'move', raf = 0, dirty = true, saveT = 0;
-const view = $('view'), vctx = view.getContext('2d');
+let room = null, mode = 'move', raf = 0, dirty = true, saveT = 0, view3 = null;
+const stage = $('stage');
 
 async function openRoom(id) {
   busy('Opening…');
@@ -246,15 +261,17 @@ async function openRoom(id) {
 
 function openEditor(r) {
   room = r;
-  view.width = r.w; view.height = r.h; resetZoom();
   $('ed-name').value = r.name;
-  setMode('move');
   show('editor');
-  updatePanel();
+  if (!view3) { view3 = new RoomView(stage); bindGestures(view3.canvas); }
+  view3.setRoom(r);
+  setMode('move');
+  updatePanel(); updateViewButtons();
+  $('ed-credit').textContent = r.credit || ''; $('ed-credit').hidden = !r.credit;
   kick();
   const src = r.calibSource;
-  if (src === 'default') hint('Tip: open Calibrate to line up the floor grid for exact sizes', 5000);
-  else hint('Drag furniture to rearrange. Tap an item for options.', 4000);
+  if (src === 'default') hint('Drag furniture to move it. Drag the room to look around. Open Calibrate for exact sizes.', 6000);
+  else hint('Drag furniture to move it. Drag the room to look around.', 5000);
 }
 
 let hintT;
@@ -265,90 +282,109 @@ let last = 0;
 function loop(t) {
   const dt = Math.min(0.05, (t - last) / 1000); last = t;
   let active = false;
-  if (room) {
+  if (room && view3) {
     // fixed sub-steps for stable collisions
     const n = Math.ceil(dt / 0.008);
     for (let i = 0; i < n; i++) active = room.step(dt / n) || active;
-    if (active || dirty) { room.render(vctx); dirty = false; if (room.selected) updateDims(); }
+    active = active || view3.busy;
+    if (active || dirty) { view3.render(); dirty = false; if (room.selected) updateDims(); }
   }
   if (active || (room && room.drag)) raf = requestAnimationFrame(loop);
   else { raf = 0; scheduleSave(); }
 }
-function scheduleSave() { clearTimeout(saveT); saveT = setTimeout(() => room && saveRoom(room).catch(() => {}), 800); }
+function scheduleSave() { clearTimeout(saveT); saveT = setTimeout(() => room && saveRoom(room).catch((e) => console.warn('save failed', e)), 800); }
 
-function toImage(e) {
-  const r = view.getBoundingClientRect();
-  return [((e.clientX - r.left) * view.width) / r.width, ((e.clientY - r.top) * view.height) / r.height];
+function updateViewButtons() {
+  if (!view3) return;
+  $('vw-photo').classList.toggle('on', view3.atPhoto);
+  $('vw-top').classList.toggle('on', view3.view.mode === 'top');
 }
+$('vw-photo').onclick = () => { view3.setView('photo'); updateViewButtons(); kick(); };
+$('vw-top').onclick = () => { view3.setView(view3.view.mode === 'top' ? 'photo' : 'top'); updateViewButtons(); kick(); };
 
-// Pinch to zoom / two-finger pan; one finger drags furniture.
-const zoom = { s: 1, x: 0, y: 0 };
-const touches = new Map();
-let pinch = null;
-function applyZoom() { view.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`; }
-function resetZoom() { zoom.s = 1; zoom.x = 0; zoom.y = 0; applyZoom(); }
-function pinchState() { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; }
+// One finger on furniture moves it; one finger on the room looks around (or pans when zoomed in);
+// two fingers zoom and pan.
+function bindGestures(el) {
+  const touches = new Map();
+  let pinch = null, look = null;
+  const local = (e) => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const pinchState = () => { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; };
+  const dragPoint = (e) => { const it = room.drag.item; return it.mode === 'wall' ? view3.photoPx(e.clientX, e.clientY) : view3.floorPoint(e.clientX, e.clientY, it.y); };
 
-view.addEventListener('pointerdown', async (e) => {
-  if (!room) return;
-  view.setPointerCapture(e.pointerId);
-  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (touches.size === 2) {
-    if (room.drag) { room.endDrag(); room.undo(); }
-    pinch = { ...pinchState(), s0: zoom.s, x0: zoom.x, y0: zoom.y };
-    return;
-  }
-  if (touches.size > 2) return;
-  const [u, v] = toImage(e);
-  if (mode === 'measure') return measureTap(u, v);
-  if (mode === 'tap') return tapSegment(u, v);
-  const it = room.hitTest(u, v);
-  if (it) { room.startDrag(it, u, v); room.moveDrag(u, v); }
-  else room.selected = null;
-  updatePanel(); kick();
-});
-view.addEventListener('pointermove', (e) => {
-  if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pinch && touches.size === 2) {
-    const p = pinchState();
-    zoom.s = Math.min(5, Math.max(1, pinch.s0 * (p.d / pinch.d)));
-    zoom.x = pinch.x0 + (p.cx - pinch.cx); zoom.y = pinch.y0 + (p.cy - pinch.cy);
-    if (zoom.s === 1) { zoom.x = 0; zoom.y = 0; }
-    applyZoom(); return;
-  }
-  if (room && room.drag) { const [u, v] = toImage(e); room.moveDrag(u, v); kick(); }
-});
-const endPointer = (e) => {
-  touches.delete(e.pointerId);
-  if (touches.size < 2) pinch = null;
-  if (room && room.drag) { room.endDrag(); kick(); }
-};
-view.addEventListener('pointerup', endPointer);
-view.addEventListener('pointercancel', endPointer);
-view.addEventListener('dblclick', resetZoom);
+  el.addEventListener('pointerdown', (e) => {
+    if (!room) return;
+    el.setPointerCapture(e.pointerId);
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size === 2) {
+      if (room.drag) { room.endDrag(); room.undo(); }
+      look = null; pinch = pinchState();
+      return;
+    }
+    if (touches.size > 2) return;
+    if (mode === 'measure') return measureTap(e);
+    if (mode === 'tap') { const p = view3.photoPx(e.clientX, e.clientY); return p ? tapSegment(p[0], p[1]) : null; }
+    const it = view3.pick(e.clientX, e.clientY);
+    // a rug fills half the floor: it only moves once it has been tapped, so the room can still be swung by dragging across it
+    if (it && room.isFlat(it) && room.selected !== it) look = { x: e.clientX, y: e.clientY, moved: 0, tap: it };
+    else if (it) {
+      const pt = it.mode === 'wall' ? view3.photoPx(e.clientX, e.clientY) : view3.floorPoint(e.clientX, e.clientY, it.y);
+      room.startDrag(it, pt); room.moveDrag(pt);
+    } else look = { x: e.clientX, y: e.clientY, moved: 0 };
+    updatePanel(); kick();
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!room || !touches.has(e.pointerId)) return;
+    const prev = touches.get(e.pointerId);
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && touches.size === 2) {
+      const p = pinchState(), r = el.getBoundingClientRect();
+      view3.panBy(p.cx - pinch.cx, p.cy - pinch.cy);
+      view3.zoomAt(p.d / (pinch.d || 1), p.cx - r.left, p.cy - r.top);
+      pinch = p; kick(); return;
+    }
+    if (room.drag) { room.moveDrag(dragPoint(e)); kick(); return; }
+    if (look) {
+      const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+      look.moved += Math.abs(dx) + Math.abs(dy);
+      if (view3.view.zoom > 1) view3.panBy(dx, dy);
+      else view3.orbitBy(-dx * 0.16, dy * 0.16);
+      updateViewButtons(); kick();
+    }
+  });
+  const end = (e) => {
+    touches.delete(e.pointerId);
+    if (touches.size < 2) pinch = null;
+    if (room && room.drag) { room.endDrag(); kick(); }
+    if (look && look.moved < 6 && room) { room.selected = look.tap || null; updatePanel(); kick(); }
+    look = null;
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('wheel', (e) => { e.preventDefault(); const [x, y] = local(e); view3.zoomAt(Math.exp(-e.deltaY * 0.0015), x, y); updateViewButtons(); kick(); }, { passive: false });
+  el.addEventListener('dblclick', () => { view3.setView('photo'); updateViewButtons(); kick(); });
+}
 
 function setMode(m) {
   mode = m;
   $('tb-measure').classList.toggle('on', m === 'measure');
   $('tb-tap').classList.toggle('on', m === 'tap');
-  if (m === 'measure') { room.measure = null; hint('Tap two points on the floor to measure'); }
+  if (m === 'measure') { room.measure = null; hint('Tap two points to measure between them: floor, walls or furniture'); }
   else if (m === 'tap') hint('Tap an object the AI missed to cut it out');
   else { if (room) room.measure = null; hint(''); }
   kick();
 }
 
-function measureTap(u, v) {
-  const p = room.camera.unproject(u, v, 0);
-  if (!p) return toast('Tap on the floor (below the horizon)');
-  const pt = [p[0], p[2]];
-  if (!room.measure || room.measure.b) room.measure = { a: pt };
+function measureTap(e) {
+  const p = view3.surfacePoint(e.clientX, e.clientY);
+  if (!p) return toast('Tap on the room');
+  if (!room.measure || room.measure.b) room.measure = { a: p };
   else {
-    room.measure.b = pt;
-    const d = Math.hypot(room.measure.a[0] - pt[0], room.measure.a[1] - pt[1]);
-    hint(`${fmtLen(d)}. Know the real length? Calibrate → "Correct with a known length"`);
+    room.measure.b = p;
+    hint(`${fmtLen(measured())}. Know the real length? Calibrate → "Correct with a known length"`);
   }
   kick();
 }
+function measured() { const m = room && room.measure; return m && m.b ? Math.hypot(m.a[0] - m.b[0], m.a[1] - m.b[1], m.a[2] - m.b[2]) : null; }
 
 async function tapSegment(u, v) {
   busy('Cutting out item…');
@@ -374,8 +410,9 @@ function updatePanel() {
   $('ip-name').textContent = it.label;
   $('ip-hide').textContent = it.kind === 'box' ? '🗑 Delete' : '🗑 Remove';
   $('ip-home').hidden = it.kind === 'box';
-  $('ip-flip').hidden = it.kind === 'box';
-  $('ip-edit').textContent = it.kind === 'box' ? '⟳ Rotate 90°' : '✎ Size';
+  $('ip-flip').hidden = it.kind === 'box' || it.mode !== 'floor';
+  $('ip-rot').hidden = it.mode !== 'floor';
+  $('ip-edit').hidden = it.kind === 'box' || it.mode !== 'floor';
   updateDims();
 }
 function updateDims() {
@@ -389,11 +426,11 @@ $('ip-hide').onclick = () => {
   room.selected = null; updatePanel(); kick(); toast(it.kind === 'box' ? 'Deleted' : 'Removed from the room. Undo (↶) or Reset to bring it back.');
 };
 $('ip-home').onclick = () => { const it = room.selected; room.pushHistory(); room.resetItem(it); it.moved = false; kick(); };
-$('ip-edit').onclick = () => {
-  const it = room.selected;
-  if (it.kind === 'box') { room.pushHistory(); const { w, d } = it.dims; it.dims = { ...it.dims, w: d, d: w }; room.separate?.(it); kick(); updateDims(); return; }
-  sizeSheet(it);
+$('ip-rot').onclick = () => {
+  const it = room.selected; room.rotate(it, 90); kick(); scheduleSave();
+  if (it.kind === 'photo' && !room.rotHintShown) { room.rotHintShown = true; hint('Sides the photo never saw are filled in from the sides it did see.', 5000); }
 };
+$('ip-edit').onclick = () => sizeSheet(room.selected);
 
 function sizeSheet(it) {
   const d = it.dims;
@@ -424,11 +461,11 @@ $('tb-tap').onclick = () => setMode(mode === 'tap' ? 'move' : 'tap');
 $('tb-grid').onclick = () => { room.showGrid = !room.showGrid; $('tb-grid').classList.toggle('on', room.showGrid); kick(); };
 $('tb-reset').onclick = () => { room.resetAll(); for (const it of room.items) it.moved = false; room.selected = null; updatePanel(); kick(); toast('Everything is back where it was. Undo (↶) to revert.'); };
 $('ed-undo').onclick = () => { if (room.undo()) { updatePanel(); kick(); } else toast('Nothing to undo'); };
-$('ed-back').onclick = async () => { clearTimeout(saveT); const r = room; room = null; show('home'); if (r) await saveRoom(r).catch(() => {}); refreshRooms(); };
+$('ed-back').onclick = async () => { clearTimeout(saveT); const r = room; room = null; show('home'); if (r) { window.__rr.saved = saveRoom(r).catch((e) => console.warn('save failed', e)); await window.__rr.saved; } refreshRooms(); };
 $('ed-name').onchange = (e) => { room.name = e.target.value || 'Room'; scheduleSave(); };
 $('ed-export').onclick = async () => {
-  const sel = room.selected; room.selected = null; room.render(vctx);
-  const blob = await new Promise((r) => view.toBlob(r, 'image/jpeg', 0.92));
+  const sel = room.selected; room.selected = null;
+  const blob = await (await fetch(view3.snapshot())).blob();
   room.selected = sel; kick();
   const file = new File([blob], `${room.name || 'room'}-layout.jpg`, { type: 'image/jpeg' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: room.name }); return; } catch { /* cancelled */ } }
@@ -452,10 +489,10 @@ function addBox(p) { room.pushHistory(); room.addBox(p); closeSheet(); updatePan
 $('tb-cal').onclick = () => {
   const c = room.camera;
   const fov = (2 * Math.atan(Math.max(room.w, room.h) / 2 / c.f) * 180) / Math.PI;
-  const wasGrid = room.showGrid; room.showGrid = true; kick();
-  const meas = room.measure && room.measure.b ? Math.hypot(room.measure.a[0] - room.measure.b[0], room.measure.a[1] - room.measure.b[1]) : null;
+  const wasGrid = room.showGrid; room.showGrid = true; view3.setView('photo'); updateViewButtons(); kick();
+  const meas = measured();
   sheet(`<h3>Calibrate measurements</h3>
-    <p class="muted">Line up the blue 50 cm floor grid with the floor and the yellow dashed horizon with eye level. Source: <b>${{ sensor: 'phone tilt sensor', depth: 'AI depth (Metric3D)', default: 'defaults' }[room.calibSource || c.source] || 'saved'}</b>.</p>
+    <p class="muted">Line up the blue 50 cm floor grid so it lies flat on the floor and its squares look square. Source: <b>${{ sensor: 'phone tilt sensor', depth: 'AI depth (Metric3D)', default: 'defaults' }[room.calibSource || c.source] || 'saved'}</b>.</p>
     <label>Camera height: <b id="cv-h"></b><input id="c-h" type="range" min="40" max="220" step="1" value="${Math.round(c.h * 100)}"></label>
     <label>Tilt down: <b id="cv-p"></b><input id="c-p" type="range" min="-15" max="70" step="0.5" value="${c.pitch.toFixed(1)}"></label>
     <label>Roll: <b id="cv-r"></b><input id="c-r" type="range" min="-20" max="20" step="0.5" value="${c.roll.toFixed(1)}"></label>
@@ -489,4 +526,4 @@ $('tb-cal').onclick = () => {
 window.addEventListener('resize', kick);
 refreshRooms();
 // test hook
-window.__rr = { get room() { return room; }, openEditor, makeDemo, buildRoom, kick };
+window.__rr = { get room() { return room; }, get view() { return view3; }, openEditor, makeDemo, buildRoom, kick };
